@@ -317,6 +317,25 @@ debugging.
 How it works, its limits and the hardware run: [`adb-usb-test.md`](adb-usb-test.md).
 The run is still to be measured.
 
+## Other VPN software on the PC
+
+Two things on the PC side have made a tunnel show **Connected** while nothing
+inside it is answered, not even `ping 10.13.37.1`:
+
+- **A physical adapter with a lower metric than the tunnel's.** Some VPN
+  clients, and some people, set the Wi-Fi interface metric below 5. A tunnel
+  `0.0.0.0/0` then loses, and Windows sends everything out by Wi-Fi.
+  `relaywg-client` installs the default route as `0.0.0.0/1` + `128.0.0.0/1`
+  (and `::/1` + `8000::/1`), which win by prefix length.
+  Check: `Find-NetRoute -RemoteIPAddress 1.1.1.1` must name `Relay`.
+- **A packet-capturing NDIS filter bound to Relay's adapter.** WireSock VPN
+  Client's filter (`nt_ndiswgc`) binds to every adapter and dropped the
+  tunnel's traffic, with WireSock itself disconnected. `relaywg-client`
+  unbinds it, and Windows Packet Filter's `nt_ndisrd`, from Relay's adapter
+  only, on every connect. Check: `Get-NetAdapterBinding -Name Relay` shows
+  them `False`. Another filter of the same kind can be unbound by hand:
+  `Disable-NetAdapterBinding -Name Relay -ComponentID <id>` (Administrator).
+
 ## Hardware verification checklist (per VPN app)
 
 Since there is no local device loop, run this from an installable CI artifact

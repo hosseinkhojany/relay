@@ -351,6 +351,10 @@ func run(cfg runConfig) error {
 		}
 	}
 
+	// Before any address is set: unbinding restarts the adapter's binding
+	// stack, and the WFP filters above key on the LUID, which does not change.
+	unbindInterceptingFilters(luid)
+
 	cleanupBypassRoutes := installBypassRoutes(uint64(luid), cfg.excludePrefixes, cfg.allowLAN)
 	defer cleanupBypassRoutes()
 

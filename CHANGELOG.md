@@ -43,6 +43,13 @@ Artifacts for every version are on the
   `relaywg-client` now installs `0.0.0.0/0` as `0.0.0.0/1` + `128.0.0.0/1`
   (and `::/0` as `::/1` + `8000::/1`), which win by prefix length whatever the
   metrics are.
+- **Windows: Connected, but nothing answers, with WireSock installed.**
+  WireSock VPN Client installs an NDIS filter (`nt_ndiswgc`) that binds to
+  every adapter, Relay's included, and swallowed the tunnel's traffic even
+  while WireSock itself was not connected. Each connect creates a new Relay
+  adapter, so `relaywg-client` now unbinds that filter (and Windows Packet
+  Filter's `nt_ndisrd`) from Relay's adapter only, before it is given an
+  address. Other adapters keep the filter.
 - The Windows test project did not compile: tests call `internal` helpers in
   `Relay.Core` with no `InternalsVisibleTo`.
 
