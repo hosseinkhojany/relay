@@ -34,6 +34,7 @@ class GoWgForwarder : WgForwarder {
     private val inboundForwardsJsonMethod: Method?
     private val startWgTcpBridgeMethod: Method?
     private val stopWgTcpBridgeMethod: Method?
+    private val egressStatusMethod: Method?
 
     init {
         val relaywg = try {
@@ -86,6 +87,7 @@ class GoWgForwarder : WgForwarder {
             relaywg, "startWgTcpBridge", Int::class.javaPrimitiveType!!, Int::class.javaPrimitiveType!!,
         )
         stopWgTcpBridgeMethod = opt(relaywg, "stopWgTcpBridge")
+        egressStatusMethod = opt(relaywg, "egressStatus")
     }
 
     override fun start(config: String, upstreamProxy: String) {
@@ -116,6 +118,11 @@ class GoWgForwarder : WgForwarder {
     override fun setUpstream(upstreamProxy: String): Boolean {
         val method = setEndpointUpstream ?: return false
         return runCatching { method.invoke(null, upstreamProxy) }.isSuccess
+    }
+
+    override fun egressStatus(): String {
+        val m = egressStatusMethod ?: return ""
+        return runCatching { m.invoke(null) as? String ?: "" }.getOrDefault("")
     }
 
     fun running(): Boolean = runCatching { isRunning.invoke(null) as Boolean }.getOrDefault(false)

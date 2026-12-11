@@ -29,6 +29,10 @@
     <string name="warning_no_reply_body">A PC took Relay\'s settings, but no reply ever left this phone — a VPN on it is catching the replies.\n1. Best: turn on “local network access” (or “LAN access”) in your VPN app. The PC keeps your VPN.\n2. Otherwise: exclude Relay in the VPN app\'s per-app list, or switch the app to proxy-only mode, then turn the VPN off and on. Relay finds the VPN\'s local proxy by itself, so the PC still gets your VPN.</string>
     <string name="warning_no_vpn_title">No VPN is active</string>
     <string name="warning_no_vpn_body">You\'re sharing your regular connection. Turn on your VPN first if you meant to share it.</string>
+    <string name="warning_vpn_required_title">Your PC\'s traffic is stopped</string>
+    <string name="warning_vpn_required_body">Over USB, Relay forwards only through this phone\'s VPN, and no VPN reaches Relay right now. Nothing goes out by your regular connection. Turn the VPN on, with Relay included in it, and traffic resumes by itself.</string>
+    <string name="warning_usb_no_reply_title">The PC on USB is not getting an answer</string>
+    <string name="warning_usb_no_reply_body">A PC took Relay\'s settings over USB, but no tunnel came up. Check the cable and that USB debugging is still allowed for this PC, then connect again from the PC.</string>
 
     <!-- Advanced -->
     <string name="advanced">Advanced</string>
@@ -53,6 +57,8 @@
     <string name="advanced_route_now_vpn">Now: through this phone\'s VPN</string>
     <string name="advanced_route_now_bare">Now: this phone\'s own connection — no VPN reaches Relay, and no VPN proxy answered</string>
     <string name="advanced_route_now_phone">Now: this phone\'s own route</string>
+    <string name="advanced_route_now_vpn_pinned">Now: through this phone\'s VPN only — over USB, traffic stops if the VPN drops</string>
+    <string name="advanced_route_now_blocked">Now: stopped — over USB the VPN is required, and no VPN reaches Relay</string>
     <string name="advanced_upstream_found_auto">Found a VPN proxy at %1$s — Relay uses it by itself whenever the PC needs it.</string>
     <string name="advanced_logs">Activity log (stays on this device)</string>
     <string name="advanced_logs_clear">Clear</string>
@@ -221,6 +227,7 @@
     <string name="adb_bridge_title">ADB USB forwarding bridge</string>
     <string name="adb_bridge_hint">Run on your PC over USB debugging (bypasses strict VPN lockdown and AP isolation):</string>
     <string name="adb_bridge_toggle">Keep ADB TCP bridge ready</string>
+    <string name="require_vpn_usb_toggle">Over USB, use only the phone\'s VPN (stop if it drops)</string>
     <string name="wifi_direct_credentials">Wi-Fi Direct: %1$s · Passphrase: %2$s · Host: %3$s</string>
     <string name="advanced_section_power">Power-user controls</string>
     <string name="power_dns_label">In-tunnel DNS server</string>

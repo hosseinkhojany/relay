@@ -65,6 +65,86 @@ public sealed class AppController(IProxyStore proxyStore, IBackupStore backupSto
     /// </summary>
     public bool LeakProtectionUnavailable => _tunnel.LeakProtectionUnavailable;
 
+    /// <summary>
+    /// True while the phone reports that it stopped forwarding this PC's
+    /// traffic because its VPN is required and gone (/shared/egress-status.md).
+    /// The tunnel stays up so nothing leaves by this PC's own network.
+    /// </summary>
+    public bool PhoneEgressBlocked { get; private set; }
+
+    /// <summary>True while an ADB USB session's phone is not reachable over adb.</summary>
+    public bool AdbLinkLost { get; private set; }
+
+    /// <summary>The ADB USB session in use, if any: the phone and the forwards made for it.</summary>
+    private AdbSession? _adb;
+    private readonly object _adbGate = new();
+    private int _egressEventsWired;
+
+    /// <summary>Result of <see cref="PrepareAdbAsync"/>.</summary>
+    public readonly record struct AdbPrepared(bool Ok, string? ErrorCode, int LocalPairingPort, string? DeviceName);
+
+    /// <summary>
+    /// Gets a phone on USB ready to pair, with no command typed by anyone: finds
+    /// adb and the authorised phone, starts the phone's ADB session, waits until
+    /// it listens, and forwards both ports. The forwards stay until
+    /// <see cref="ReleaseAdb"/> (Disconnect, failure or exit).
+    /// </summary>
+    public async Task<AdbPrepared> PrepareAdbAsync()
+    {
+        ReleaseAdb();
+        var runner = AdbProcessRunner.Locate(AppContext.BaseDirectory);
+        if (runner is null)
+        {
+            LocalLog.Add("ADB: adb.exe not found (Android platform-tools)");
+            return new AdbPrepared(false, "ERR_ADB_NOT_FOUND", 0, null);
+        }
+        LocalLog.Add($"ADB: using {runner.AdbPath}");
+        var session = new AdbSession(runner);
+        var error = await Task.Run(() => session.Prepare(TimeSpan.FromSeconds(20)));
+        if (error is not null)
+        {
+            LocalLog.Add($"ADB: could not prepare the phone: {error}");
+            session.Dispose();
+            return new AdbPrepared(false, error, 0, null);
+        }
+        LocalLog.Add(
+            $"ADB: {session.Model ?? session.Serial} ready; pairing 127.0.0.1:{session.LocalPairingPort} -> phone:{AdbSession.PhonePairingPort}, " +
+            $"tunnel {session.WgEndpoint} -> phone:{AdbSession.PhoneWgTcpPort}");
+        session.LinkLostChanged += lost =>
+        {
+            AdbLinkLost = lost;
+            LocalLog.Add(lost
+                ? "ADB: the phone is gone from USB/adb — waiting for it to come back"
+                : "ADB: the phone is back on USB; forwards restored");
+            StateChanged?.Invoke();
+        };
+        lock (_adbGate) _adb = session;
+        AdbLinkLost = false;
+        return new AdbPrepared(true, null, session.LocalPairingPort, session.Model?.Replace('_', ' '));
+    }
+
+    /// <summary>Removes this session's adb forwards and stops watching the cable. Safe to call any time.</summary>
+    public void ReleaseAdb()
+    {
+        AdbSession? session;
+        lock (_adbGate)
+        {
+            session = _adb;
+            _adb = null;
+        }
+        if (session is null) return;
+        try
+        {
+            session.Dispose();
+            LocalLog.Add("ADB: forwards removed");
+        }
+        catch (Exception ex)
+        {
+            LocalLog.Add($"ADB: could not remove forwards: {ex.Message}");
+        }
+        AdbLinkLost = false;
+    }
+
     private enum Probe { Ok, Refused, Unreachable }
 
     /// <summary>Call once at startup, before any UI: undo a crashed session's proxy or persistent kill-switch.</summary>
@@ -204,6 +284,8 @@ public sealed class AppController(IProxyStore proxyStore, IBackupStore backupSto
             if (stopped.Ok)
             {
                 LocalLog.Add("Disconnected (Full Mode)");
+                ReleaseAdb();
+                PhoneEgressBlocked = false;
                 if (!Dispatch("stop")) Dispatch("dismiss");
             }
             else
@@ -213,6 +295,10 @@ public sealed class AppController(IProxyStore proxyStore, IBackupStore backupSto
             }
             return;
         }
+
+        // An ADB session prepared but never connected (pairing denied, window
+        // closed) still has forwards to take down.
+        ReleaseAdb();
 
         ProxySession.Result result;
         try
@@ -272,7 +358,11 @@ public sealed class AppController(IProxyStore proxyStore, IBackupStore backupSto
 
         var useAdbBridge = string.Equals(payload.Transport, QrPayload.TransportAdb, StringComparison.OrdinalIgnoreCase)
             || payload.Host == "127.0.0.1";
-        var tcpBridge = useAdbBridge ? ClientPreferences.DefaultAdbTcpEndpoint : null;
+        AdbSession? adb;
+        lock (_adbGate) adb = _adb;
+        // The forward this session made; the fixed default only for a forward
+        // someone typed by hand.
+        var tcpBridge = useAdbBridge ? (adb?.WgEndpoint ?? ClientPreferences.DefaultAdbTcpEndpoint) : null;
         if (useAdbBridge)
         {
             LocalLog.Add($"Full Mode (ADB USB bridge): dialling {tcpBridge}");
@@ -376,6 +466,27 @@ public sealed class AppController(IProxyStore proxyStore, IBackupStore backupSto
                     : "The phone is answering again");
                 SetReconnecting(lost);
             };
+        }
+        if (Interlocked.Exchange(ref _egressEventsWired, 1) == 0)
+        {
+            // The phone stopped forwarding because its VPN is required and gone.
+            // The tunnel stays, so this PC's traffic is held rather than sent
+            // out by its own network; the screen says why.
+            _tunnel.EgressBlockedChanged += blocked =>
+            {
+                PhoneEgressBlocked = blocked && StateName == "Connected";
+                LocalLog.Add(blocked
+                    ? "The phone's VPN is down — the phone stopped forwarding, so nothing leaks; waiting for the VPN"
+                    : "The phone is forwarding through its VPN again");
+                StateChanged?.Invoke();
+            };
+        }
+        PhoneEgressBlocked = _tunnel.EgressBlocked;
+        AdbSession? adb;
+        lock (_adbGate) adb = _adb;
+        if (adb is not null && string.Equals(Payload?.Transport, QrPayload.TransportAdb, StringComparison.OrdinalIgnoreCase))
+        {
+            adb.StartMonitor(TimeSpan.FromSeconds(2));
         }
         StopSupervisor();
         var watch = new CancellationTokenSource();
@@ -670,6 +781,9 @@ public sealed class AppController(IProxyStore proxyStore, IBackupStore backupSto
 
     private void Fail(string code)
     {
+        // Leave nothing forwarded behind a session that is over.
+        ReleaseAdb();
+        PhoneEgressBlocked = false;
         lock (_gate)
         {
             Reconnecting = false;

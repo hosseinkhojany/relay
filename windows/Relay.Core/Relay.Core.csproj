@@ -16,4 +16,10 @@
     <PackageReference Include="ZXing.Net" Version="0.16.10" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- The tests read internal helpers such as WgTunnelSession.Arguments.
+         Without this the test project does not compile. -->
+    <InternalsVisibleTo Include="Relay.App.Tests" />
+  </ItemGroup>
+
 </Project>

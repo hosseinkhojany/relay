@@ -450,4 +450,48 @@ public class WgTunnelSessionTests
         Assert.Equal(new WgTunnelSession.TunnelStatsSnapshot(1234, 5678), received);
         Assert.Equal(received, session.LatestTunnelStats);
     }
+
+    [Fact]
+    public void TheClientIsAlwaysAskedToWatchThePhonesEgress()
+    {
+        var args = WgTunnelSession.Arguments(Params());
+        Assert.Contains($"{WgTunnelSession.EgressStatusArgument} 10.13.37.1:47656", args);
+    }
+
+    [Theory]
+    [InlineData("EGRESS-BLOCKED vpn-required", true)]
+    [InlineData("EGRESS-BLOCKED", true)]
+    [InlineData("EGRESS-OK vpn", false)]
+    [InlineData("EGRESS-OK", false)]
+    [InlineData("EGRESS-BLOCKEDX", null)]
+    [InlineData("PEER-LOST", null)]
+    [InlineData("STATS rx=1 tx=2", null)]
+    public void EgressLinesAreRecognised(string line, bool? expected)
+    {
+        Assert.Equal(expected, WgTunnelSession.TryParseEgress(line));
+    }
+
+    [Fact]
+    public void APhoneThatStopsForwardingIsReportedWithoutTheKillSwitch()
+    {
+        // Watched even with no kill switch and no stats: a phone that stopped
+        // forwarding because its VPN is down must always reach the screen.
+        var process = ReadyProcess();
+        process.Output.Enqueue("EGRESS-OK vpn");
+        process.Output.Enqueue("EGRESS-BLOCKED vpn-required");
+        var session = new WgTunnelSession(new StubHost(process));
+
+        var seen = new List<bool>();
+        using var blocked = new ManualResetEventSlim();
+        session.EgressBlockedChanged += b =>
+        {
+            lock (seen) seen.Add(b);
+            if (b) blocked.Set();
+        };
+
+        Assert.True(session.Connect(Params(), "127.0.0.1").Ok);
+        Assert.True(blocked.Wait(TimeSpan.FromSeconds(5)), "EGRESS-BLOCKED was never reported");
+        Assert.True(session.EgressBlocked);
+        lock (seen) Assert.Equal([true], seen); // OK while already OK is not a change
+    }
 }

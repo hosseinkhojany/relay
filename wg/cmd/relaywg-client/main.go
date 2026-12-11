@@ -99,6 +99,7 @@ type runConfig struct {
 	routes            string
 	routes6           string
 	wgTcpBridge       string
+	egressStatus      string
 	emitStats         bool
 	pipe              string
 	blockLeaks        bool
@@ -122,6 +123,8 @@ func main() {
 	routes6 := flag.String("routes6", "", "comma-separated IPv6 prefixes to send through the tunnel (defaults to ::/0 when -address6 is set)")
 	wgTcpBridge := flag.String("wg-tcp-bridge", "", "optional WireGuard-over-TCP loopback/ADB bridge endpoint (e.g. 127.0.0.1:51821)")
 	emitStats := flag.Bool("emit-stats", false, "periodically emit STATS rx=<bytes> tx=<bytes> lines on the control channel")
+	egressStatus := flag.String("egress-status", "",
+		"phone's in-tunnel status port (e.g. 10.13.37.1:47656); emits EGRESS-BLOCKED / EGRESS-OK when the phone's egress changes")
 	pipe := flag.String("config-pipe", "",
 		"named pipe carrying the configuration and readiness; stdin/stdout when empty")
 	blockLeaks := flag.Bool("block-leaks", true,
@@ -183,6 +186,7 @@ func main() {
 		routes:            *routes,
 		routes6:           *routes6,
 		wgTcpBridge:       validatedBridge,
+		egressStatus:      strings.TrimSpace(*egressStatus),
 		emitStats:         *emitStats,
 		pipe:              *pipe,
 		blockLeaks:        *blockLeaks,
@@ -416,6 +420,9 @@ func run(cfg runConfig) error {
 
 	if cfg.emitStats {
 		go emitTunnelStats(dev, channel, stopBg)
+	}
+	if cfg.egressStatus != "" {
+		go pollEgress(cfg.egressStatus, channel, stopBg)
 	}
 
 	intentionalStop := waitForShutdown(reader, parentGone, gone, func(line string) {

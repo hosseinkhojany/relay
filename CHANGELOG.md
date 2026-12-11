@@ -9,6 +9,30 @@ Artifacts for every version are on the
 
 ## [Unreleased]
 
+### Added
+
+- **USB (ADB) shares a full-tunnel VPN with no proxy and no LAN bypass.** The
+  PC's traffic reaches Relay over loopback through `adb forward`, so a VPN that
+  captures Relay's LAN replies cannot capture these. See
+  [`docs/adb-usb-test.md`](docs/adb-usb-test.md). Not yet measured on hardware.
+- **USB fails closed.** In an ADB USB session, forwarded sockets are bound to
+  the phone's VPN network. When the VPN drops, the phone stops forwarding
+  (`block:`); it never falls back to its regular connection. The Windows app
+  shows "Phone VPN down" and holds traffic until the VPN is back. Turn this off
+  under Advanced → "Over USB, use only the phone's VPN". Contract:
+  [`shared/egress-status.md`](shared/egress-status.md).
+- **No adb commands to type.** *Connect via USB (ADB)* finds adb and the
+  authorised phone, starts the phone's USB session, forwards the ports (adb
+  chooses free local ports), re-forwards after a replug, and removes the
+  forwards on disconnect.
+- `scripts/adb-usb-verify.ps1` collects the evidence for a hardware run: exit
+  IP, TCP, UDP, DNS, QUIC, IPv6, and a leak loop while the VPN is toggled.
+
+### Fixed
+
+- The Windows test project did not compile: tests call `internal` helpers in
+  `Relay.Core` with no `InternalsVisibleTo`.
+
 ## [2.12.0] — 2026-11-10
 
 ### Added

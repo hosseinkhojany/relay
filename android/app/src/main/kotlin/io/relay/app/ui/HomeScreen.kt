@@ -183,6 +183,8 @@ fun HomeScreen(
     onSetAdbBridgeEnabled: (Boolean) -> Unit = {},
     onStartAdbBridge: () -> Unit = {},
     onStartWifiDirect: () -> Unit = {},
+    requireVpnOverUsb: Boolean = true,
+    onSetRequireVpnOverUsb: (Boolean) -> Unit = {},
 ) {
     // Survives the crossfade between Connected and Reconnecting, and resets
     // whenever sharing stops: a new session starts with the code hidden.
@@ -297,6 +299,8 @@ fun HomeScreen(
                 inboundForwardsSpec, onAddInboundForward, onRemoveInboundForward,
                 adbBridgeEnabled, onSetAdbBridgeEnabled,
                 telemetry,
+                requireVpnOverUsb = requireVpnOverUsb,
+                onSetRequireVpnOverUsb = onSetRequireVpnOverUsb,
             )
         }
 
@@ -454,6 +458,10 @@ private fun WarningBanners(
                 R.string.warning_no_reply_title to R.string.warning_no_reply_body
             WarningCode.VPN_LOCKDOWN_ON ->
                 R.string.warning_lockdown_title to R.string.warning_lockdown_body
+            WarningCode.VPN_REQUIRED_BLOCKED ->
+                R.string.warning_vpn_required_title to R.string.warning_vpn_required_body
+            WarningCode.USB_PC_GOT_NO_REPLY ->
+                R.string.warning_usb_no_reply_title to R.string.warning_usb_no_reply_body
         }
         // Informational, not a fault: sharing without a VPN is the ordinary
         // case for most people, and the amber dot real faults use made it look
@@ -1347,6 +1355,8 @@ private fun AdvancedSection(
     adbBridgeEnabled: Boolean = true,
     onSetAdbBridgeEnabled: (Boolean) -> Unit = {},
     telemetry: ConnectionRepository.LiveTelemetry = ConnectionRepository.LiveTelemetry(),
+    requireVpnOverUsb: Boolean = true,
+    onSetRequireVpnOverUsb: (Boolean) -> Unit = {},
 ) {
     val glass = LocalGlass.current
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -1432,9 +1442,15 @@ private fun AdvancedSection(
                                 RouteChoice.Why.RELAY_IN_VPN -> stringResource(R.string.advanced_route_now_vpn)
                                 RouteChoice.Why.NO_PROXY -> stringResource(R.string.advanced_route_now_bare)
                                 RouteChoice.Why.AUTOMATIC_OFF -> stringResource(R.string.advanced_route_now_phone)
+                                RouteChoice.Why.VPN_PINNED -> stringResource(R.string.advanced_route_now_vpn_pinned)
+                                RouteChoice.Why.BLOCKED -> stringResource(R.string.advanced_route_now_blocked)
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (currentRoute.why == RouteChoice.Why.NO_PROXY) glass.textSecondary else glass.accent,
+                            color = when (currentRoute.why) {
+                                RouteChoice.Why.NO_PROXY -> glass.textSecondary
+                                RouteChoice.Why.BLOCKED -> glass.warning
+                                else -> glass.accent
+                            },
                         )
                     }
                     // A typed proxy is for the few who need to pin one, so the
@@ -1583,6 +1599,8 @@ private fun AdvancedSection(
                     onSetAdbBridgeEnabled = onSetAdbBridgeEnabled,
                     telemetry = telemetry,
                     accelCapabilities = accelCapabilities,
+                    requireVpnOverUsb = requireVpnOverUsb,
+                    onSetRequireVpnOverUsb = onSetRequireVpnOverUsb,
                 )
 
                 // Appearance
@@ -1771,6 +1789,8 @@ private fun PowerUserControls(
     onSetAdbBridgeEnabled: (Boolean) -> Unit,
     telemetry: ConnectionRepository.LiveTelemetry,
     accelCapabilities: AccelHelper.Capabilities,
+    requireVpnOverUsb: Boolean = true,
+    onSetRequireVpnOverUsb: (Boolean) -> Unit = {},
 ) {
     val glass = LocalGlass.current
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1830,6 +1850,7 @@ private fun PowerUserControls(
         ToggleOptionChip(stringResource(R.string.power_tether_ttl), tetherTtl65, onSetTetherTtl65)
         ToggleOptionChip(stringResource(R.string.power_icmp_relay), icmpRelay, onSetIcmpRelay)
         ToggleOptionChip(stringResource(R.string.adb_bridge_toggle), adbBridgeEnabled, onSetAdbBridgeEnabled)
+        ToggleOptionChip(stringResource(R.string.require_vpn_usb_toggle), requireVpnOverUsb, onSetRequireVpnOverUsb)
 
         if (telemetry.adbStatus.active) {
             Text(

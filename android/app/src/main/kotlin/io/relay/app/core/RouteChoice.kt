@@ -59,11 +59,45 @@ object RouteChoice {
 
         /** Relay is outside any VPN and no proxy answered. */
         NO_PROXY,
+
+        /**
+         * The VPN is required, and Relay is inside one: new flows are bound
+         * to that VPN's network, so they cannot leave any other way.
+         */
+        VPN_PINNED,
+
+        /**
+         * The VPN is required, and no VPN-routed path exists. Nothing is
+         * forwarded until one does. Never the phone's regular connection.
+         */
+        BLOCKED,
     }
 
-    /** [proxy] is a SOCKS5 `host:port`, or empty for the phone's own route. */
+    /**
+     * The fail-closed upstream specs (/shared/egress-status.md). [BLOCK_SPEC]
+     * refuses every flow; [vpnSpec] binds flows to one Android network.
+     */
+    const val BLOCK_SPEC = "block:"
+    private const val VPN_PREFIX = "vpn:"
+
+    /** The spec that pins flows to the network with this `Network.getNetworkHandle()`. */
+    fun vpnSpec(networkHandle: Long): String = "$VPN_PREFIX$networkHandle"
+
+    /**
+     * [proxy] is the upstream spec handed to the endpoint: a SOCKS5 `host:port`,
+     * empty for the phone's own route, or one of the fail-closed specs.
+     */
     data class Route(val proxy: String, val why: Why) {
-        val viaProxy: Boolean get() = proxy.isNotEmpty()
+        val blocked: Boolean get() = proxy == BLOCK_SPEC
+        val pinned: Boolean get() = proxy.startsWith(VPN_PREFIX)
+        val viaProxy: Boolean get() = proxy.isNotEmpty() && !blocked && !pinned
+
+        /**
+         * Whether this route may stay in force while the VPN is required:
+         * it never sends the PC out by the phone's regular connection.
+         */
+        val failsClosed: Boolean
+            get() = blocked || pinned || why == Why.VPN_PROXY || why == Why.MANUAL
     }
 
     /**
@@ -75,14 +109,28 @@ object RouteChoice {
      * @param relayInsideVpn whether Relay's own default network is a VPN.
      * @param foundProxy a loopback SOCKS5 port that granted UDP ASSOCIATE, or
      *   null. Only consulted when it could change the answer.
+     * @param requireVpn fail closed: never the phone's regular connection. On
+     *   in ADB USB sessions unless the person turned it off.
+     * @param vpnNetworkHandle the handle of the VPN network Relay's own UID is
+     *   routed through, or null when there is none.
      */
     fun choose(
         manualProxy: String,
         automatic: Boolean,
         relayInsideVpn: Boolean,
         foundProxy: String?,
+        requireVpn: Boolean = false,
+        vpnNetworkHandle: Long? = null,
     ): Route = when {
         manualProxy.isNotEmpty() -> Route(manualProxy, Why.MANUAL)
+        requireVpn -> when {
+            // Pinned rather than the plain route: if the VPN drops between two
+            // looks, a flow bound to it fails instead of taking Wi-Fi.
+            relayInsideVpn && vpnNetworkHandle != null && vpnNetworkHandle != 0L ->
+                Route(vpnSpec(vpnNetworkHandle), Why.VPN_PINNED)
+            automatic && foundProxy != null -> Route(foundProxy, Why.VPN_PROXY)
+            else -> Route(BLOCK_SPEC, Why.BLOCKED)
+        }
         !automatic -> Route("", Why.AUTOMATIC_OFF)
         relayInsideVpn -> Route("", Why.RELAY_IN_VPN)
         foundProxy != null -> Route(foundProxy, Why.VPN_PROXY)
@@ -125,8 +173,10 @@ object RouteChoice {
             automatic: Boolean,
             relayInsideVpn: Boolean,
             foundProxy: String?,
+            requireVpn: Boolean = false,
+            vpnNetworkHandle: Long? = null,
         ): Route? {
-            val wanted = choose(manualProxy, automatic, relayInsideVpn, foundProxy)
+            val wanted = choose(manualProxy, automatic, relayInsideVpn, foundProxy, requireVpn, vpnNetworkHandle)
             val now = current
             if (now == null) {
                 current = wanted
@@ -137,7 +187,11 @@ object RouteChoice {
                 misses = 0
                 return null
             }
-            val proxyVanished = now.why == Why.VPN_PROXY && wanted.why == Why.NO_PROXY
+            // Held back for one look either way: a proxy that misses once is
+            // usually a busy one. When the VPN is required, holding on costs
+            // nothing — a proxy that has really gone fails its own dials.
+            val proxyVanished = now.why == Why.VPN_PROXY &&
+                (wanted.why == Why.NO_PROXY || wanted.why == Why.BLOCKED)
             if (proxyVanished && ++misses < MISSES_BEFORE_DROPPING) return null
             misses = 0
             // Same path, different reason (say, auto turned off while already

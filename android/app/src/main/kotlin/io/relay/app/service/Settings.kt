@@ -74,6 +74,16 @@ class Settings(context: Context) {
         get() = prefs.getBoolean(KEY_ADB_BRIDGE, true)
         set(value) = prefs.edit().putBoolean(KEY_ADB_BRIDGE, value).apply()
 
+    /**
+     * Fail closed over USB: a session a PC reaches through ADB forwards only
+     * through the phone's VPN (or a VPN app's local proxy), and stops forwarding
+     * rather than use the phone's regular connection. On by default.
+     * See /shared/egress-status.md.
+     */
+    var requireVpnOverUsb: Boolean
+        get() = prefs.getBoolean(KEY_REQUIRE_VPN_USB, true)
+        set(value) = prefs.edit().putBoolean(KEY_REQUIRE_VPN_USB, value).apply()
+
     companion object {
         private const val KEY_TRUSTED = "trusted_devices"
         private const val KEY_AUTOMATIC_ROUTE = "automatic_route"
@@ -89,6 +99,7 @@ class Settings(context: Context) {
         private const val KEY_QUOTA_MB = "quota_mb"
         private const val KEY_INBOUND_FORWARDS = "inbound_forwards"
         private const val KEY_ADB_BRIDGE = "adb_bridge_enabled"
+        private const val KEY_REQUIRE_VPN_USB = "require_vpn_over_usb"
 
         const val DOH_CLOUDFLARE = "https://cloudflare-dns.com/dns-query"
         const val DOH_GOOGLE = "https://dns.google/dns-query"

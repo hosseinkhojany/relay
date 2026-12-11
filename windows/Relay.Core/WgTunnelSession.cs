@@ -173,6 +173,45 @@ public sealed class WgTunnelSession(WgTunnelSession.IProcessHost processHost)
     /// <summary>Prefix of periodic byte-counter telemetry emitted when <see cref="EmitStatsArgument"/> is set.</summary>
     public const string StatsPrefix = "STATS ";
 
+    /// <summary>
+    /// Asks the client to poll the phone's in-tunnel status port
+    /// (/shared/egress-status.md). Must match the client's flag.
+    /// </summary>
+    public const string EgressStatusArgument = "-egress-status";
+
+    /// <summary>The phone's status port: its tunnel address, port 47656 (/shared/egress-status.md).</summary>
+    public static readonly string EgressStatusEndpoint = $"{WgClientConfig.ServerTunnelAddress}:47656";
+
+    /// <summary>Printed when the phone stopped forwarding because its protected path is gone. Must match the client.</summary>
+    public const string EgressBlockedPrefix = "EGRESS-BLOCKED";
+
+    /// <summary>Printed when the phone forwards again (or first reports that it does). Must match the client.</summary>
+    public const string EgressOkPrefix = "EGRESS-OK";
+
+    /// <summary>
+    /// Raised with true when the phone reports it has stopped forwarding this
+    /// PC's traffic (its VPN is required and gone), and false when it forwards
+    /// again. The tunnel stays up throughout, so nothing leaves by this PC's
+    /// own network. Fires on a worker thread.
+    /// </summary>
+    public event Action<bool>? EgressBlockedChanged;
+
+    /// <summary>True while the phone reports that it is not forwarding.</summary>
+    public bool EgressBlocked { get; private set; }
+
+    /// <summary>
+    /// Reads an <c>EGRESS-BLOCKED &lt;detail&gt;</c> or <c>EGRESS-OK &lt;kind&gt;</c>
+    /// line. Returns null for any other line.
+    /// </summary>
+    internal static bool? TryParseEgress(string line)
+    {
+        if (line == EgressBlockedPrefix || line.StartsWith(EgressBlockedPrefix + " ", StringComparison.Ordinal))
+            return true;
+        if (line == EgressOkPrefix || line.StartsWith(EgressOkPrefix + " ", StringComparison.Ordinal))
+            return false;
+        return null;
+    }
+
     /// <summary>WireGuard peer counter snapshot reported over the control pipe.</summary>
     public readonly record struct TunnelStatsSnapshot(long RxBytes, long TxBytes);
 
@@ -279,8 +318,11 @@ public sealed class WgTunnelSession(WgTunnelSession.IProcessHost processHost)
         _persistKillSwitchActive = persistKillSwitch;
         LeakProtectionUnavailable = unprotected;
         PeerLost = false;
+        EgressBlocked = false;
         LatestTunnelStats = null;
-        if (holdOnLoss || emitStats) WatchOutput(tunnel);
+        // Always watched now: the client always polls the phone's egress
+        // status, and a blocked phone must reach the screen.
+        WatchOutput(tunnel);
         return Result.Success;
     }
 
@@ -315,6 +357,14 @@ public sealed class WgTunnelSession(WgTunnelSession.IProcessHost processHost)
                     {
                         PeerLost = false;
                         PeerLostChanged?.Invoke(false);
+                    }
+                    else if (TryParseEgress(trimmed) is bool blocked)
+                    {
+                        if (EgressBlocked != blocked)
+                        {
+                            EgressBlocked = blocked;
+                            EgressBlockedChanged?.Invoke(blocked);
+                        }
                     }
                     else if (TryParseStats(trimmed, out var snapshot))
                     {
@@ -527,6 +577,10 @@ public sealed class WgTunnelSession(WgTunnelSession.IProcessHost processHost)
         {
             arguments.Add(EmitStatsArgument);
         }
+        // Always: a phone too old to answer is "unknown" to the client, never
+        // "blocked", so asking costs nothing (/shared/egress-status.md).
+        arguments.Add(EgressStatusArgument);
+        arguments.Add(EgressStatusEndpoint);
         // Only ever passed to turn it OFF. The client defaults to blocking, so
         // a Relay that somehow forgets to pass anything still fails closed.
         if (!blockLeaks) arguments.Add(DisableLeakBlockArgument);

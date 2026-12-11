@@ -999,7 +999,14 @@ public sealed partial class MainWindow : Window
         }
 
         var state = _controller.StateName;
-        var reconnecting = _controller.Reconnecting && state == "Connected";
+        // Three reasons the connected screen warns, most specific first: the
+        // cable is gone, the phone stopped forwarding because its VPN is down,
+        // or the phone stopped answering. All three keep the tunnel and hold
+        // this PC's traffic rather than send it out some other way.
+        var usbLost = _controller.AdbLinkLost && state == "Connected";
+        var egressBlocked = _controller.PhoneEgressBlocked && state == "Connected";
+        var reconnecting = (_controller.Reconnecting || usbLost || egressBlocked) && state == "Connected";
+        var warningKey = usbLost ? "AdbUsbLost" : egressBlocked ? "PhoneVpnDown" : "Reconnecting";
 
         // Float only while it is behaving like a popover. Once connected it
         // stays put instead of auto-hiding, and a small always-on-top panel
@@ -1038,7 +1045,7 @@ public sealed partial class MainWindow : Window
                 "Preparing" or "Advertising" => "LabelSecondary",
                 _ => "LabelQuaternary",
             },
-            reconnecting ? Strings.Get("Reconnecting")
+            reconnecting ? Strings.Get(usbLost ? "StatusUsbLost" : egressBlocked ? "StatusVpnDown" : "Reconnecting")
             : state switch
             {
                 "Connected" => Strings.Get("StatusConnected"),
@@ -1083,7 +1090,7 @@ public sealed partial class MainWindow : Window
                 ConnectedFeaturesText.Text = string.Empty;
                 ConnectedFeaturesText.Visibility = Visibility.Collapsed;
             }
-            ReconnectingText.Text = Strings.Get("Reconnecting");
+            ReconnectingText.Text = Strings.Get(warningKey);
             ReconnectingBanner.Visibility = Show(reconnecting);
             ConnectedDot.Fill = ThemeBrush(reconnecting ? "WarningBrush" : "AccentBrush");
             // The halo breathes only while the link is healthy; during a
@@ -1183,6 +1190,14 @@ public sealed partial class MainWindow : Window
             "ERR_PAIRING_DENIED" => ("ErrTitlePairing", "ErrPairingDenied", "EnterCode"),
             "ERR_PAIRING_VERSION" => ("ErrTitlePairing", "ErrPairingVersion", "ScanQr"),
             "ERR_WG_ALREADY_RUNNING" => ("ErrTitleTunnel", "ErrWgAlreadyRunning", "Disconnect"),
+            // ADB USB (/shared/egress-status.md). Each names the one thing to do.
+            "ERR_ADB_NOT_FOUND" => ("ErrTitleAdb", "ErrAdbNotFound", "TryAgain"),
+            "ERR_ADB_NO_DEVICE" => ("ErrTitleAdb", "ErrAdbNoDevice", "TryAgain"),
+            "ERR_ADB_UNAUTHORIZED" => ("ErrTitleAdb", "ErrAdbUnauthorized", "TryAgain"),
+            "ERR_ADB_MULTIPLE_DEVICES" => ("ErrTitleAdb", "ErrAdbMultiple", "TryAgain"),
+            "ERR_ADB_DEVICE_NOT_READY" => ("ErrTitleAdb", "ErrAdbNotReady", "TryAgain"),
+            "ERR_ADB_FORWARD_FAILED" => ("ErrTitleAdb", "ErrAdbForwardFailed", "TryAgain"),
+            "ERR_ADB_PHONE_NOT_SHARING" => ("ErrTitleAdb", "ErrAdbPhoneNotSharing", "TryAgain"),
             "ERR_WG_STOP_FAILED" => ("ErrTitleTunnel", "ErrWgStopFailed", "Disconnect"),
             // A code this build has no words for. It used to borrow the
             // retired proxy's message, which told people about a system setting
@@ -1925,10 +1940,35 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// USB without typing anything: the controller finds adb and the phone,
+    /// starts the phone's ADB session and forwards the ports; then the usual
+    /// pairing runs over the forwarded port.
+    /// </summary>
     private async Task ConnectViaAdbAsync()
     {
-        var payload = await PairAsync("127.0.0.1", PairingDefaultPort, null, forceTransport: QrPayload.TransportAdb);
-        if (payload is not null) await _controller.ConnectAsync(payload);
+        BusyText.Text = Strings.Get("BusyAdb");
+        BusyDetailText.Text = Strings.Get("BusyAdbDetail");
+        _mode = InputMode.Pairing;
+        Render();
+
+        var prepared = await _controller.PrepareAdbAsync();
+        if (!prepared.Ok)
+        {
+            _mode = InputMode.None;
+            ShowLocalError(prepared.ErrorCode ?? "ERR_ADB_NO_DEVICE");
+            return;
+        }
+        var payload = await PairAsync(
+            "127.0.0.1", prepared.LocalPairingPort, prepared.DeviceName, forceTransport: QrPayload.TransportAdb);
+        if (payload is not null)
+        {
+            await _controller.ConnectAsync(payload);
+        }
+        else
+        {
+            _controller.ReleaseAdb();
+        }
     }
 
     /// <summary>Where a phone offers configurations (/shared/pairing-beacon.md).</summary>

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -412,11 +413,106 @@ func stripSocksHeader(datagram []byte) ([]byte, error) {
 	return datagram[offset:], nil
 }
 
+// Spec prefixes for the two fail-closed upstreams (/shared/egress-status.md).
+const (
+	// UpstreamBlockSpec refuses every new flow.
+	UpstreamBlockSpec = "block:"
+	// UpstreamVpnPrefix is followed by a decimal Android network handle.
+	UpstreamVpnPrefix = "vpn:"
+)
+
+// errEgressBlocked is what every dial returns while the upstream is blocked.
+var errEgressBlocked = errors.New("relaywg: forwarding is stopped: the phone has no VPN-routed upstream (fail closed)")
+
+// blocked is the fail-closed upstream: nothing is dialled at all.
+//
+// It exists for one case. The phone is required to send the PC's traffic
+// through its VPN, and right now it cannot. Falling back to the phone's regular
+// connection would hand the PC's traffic to the ISP, which is the thing
+// fail-closed means never doing.
+type blocked struct{}
+
+func (blocked) Dial(string, string) (net.Conn, error) { return nil, errEgressBlocked }
+
+// pinned is an ordinary socket bound to one Android network before connect.
+//
+// The binding is enforced by the kernel. If the network is torn down, or
+// Relay's UID may no longer use it, the bind fails and the flow is refused. It
+// is never routed somewhere else. That is the difference from [direct], whose
+// socket takes whatever the UID's default network is at that moment.
+type pinned struct {
+	network int64
+	ttl     *atomic.Int32
+}
+
+func (p pinned) Dial(network, address string) (net.Conn, error) {
+	var bindErr error
+	dialer := net.Dialer{
+		Timeout: dialTimeout,
+		Control: func(netw, addr string, c syscall.RawConn) error {
+			if err := c.Control(func(fd uintptr) {
+				bindErr = bindSocketToNetwork(fd, p.network)
+			}); err != nil {
+				return err
+			}
+			if bindErr != nil {
+				return bindErr
+			}
+			if p.ttl != nil {
+				if t := int(p.ttl.Load()); t > 0 {
+					applySocketTTL(netw, addr, c, t)
+				}
+			}
+			return nil
+		},
+	}
+	conn, err := dialer.Dial(network, address)
+	if err != nil {
+		return nil, err
+	}
+	if tc, ok := conn.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+	}
+	return conn, nil
+}
+
+// egressKind names an upstream for the status port.
+func egressKind(out upstream) string {
+	switch out.(type) {
+	case nil:
+		return "direct"
+	case direct:
+		return "direct"
+	case socks5:
+		return "socks5"
+	case pinned:
+		return "vpn"
+	case blocked:
+		return "blocked"
+	default:
+		return "unknown"
+	}
+}
+
 // newUpstream picks the egress from what the caller configured. An empty
-// address keeps the behaviour every release so far has had.
+// address keeps the behaviour every release so far has had. The fail-closed
+// specs are described in /shared/egress-status.md.
 func newUpstream(proxyAddress string) (upstream, error) {
 	if proxyAddress == "" {
 		return direct{}, nil
+	}
+	if proxyAddress == UpstreamBlockSpec {
+		return blocked{}, nil
+	}
+	if handleText, ok := strings.CutPrefix(proxyAddress, UpstreamVpnPrefix); ok {
+		handle, err := strconv.ParseInt(handleText, 10, 64)
+		if err != nil || handle == 0 {
+			return nil, fmt.Errorf("relaywg: %q is not a usable network handle", proxyAddress)
+		}
+		if err := networkBindingSupported(); err != nil {
+			return nil, err
+		}
+		return pinned{network: handle}, nil
 	}
 	host, portText, err := net.SplitHostPort(proxyAddress)
 	if err != nil {
