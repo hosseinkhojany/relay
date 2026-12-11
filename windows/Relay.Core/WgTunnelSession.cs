@@ -20,10 +20,10 @@ namespace Relay.Core;
 public sealed class WgTunnelSession(WgTunnelSession.IProcessHost processHost)
 {
     /// <summary>Error codes are the stable identifiers from docs/errors.md.</summary>
-    public sealed record Result(bool Ok, string? ErrorCode = null)
+    public sealed record Result(bool Ok, string? ErrorCode = null, string? Detail = null)
     {
         public static readonly Result Success = new(true);
-        public static Result Fail(string code) => new(false, code);
+        public static Result Fail(string code, string? detail = null) => new(false, code, detail);
     }
 
     /// <summary>
@@ -288,9 +288,9 @@ public sealed class WgTunnelSession(WgTunnelSession.IProcessHost processHost)
         {
             return Result.Fail("ERR_WG_ELEVATION_UNAVAILABLE");
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            return Result.Fail("ERR_WG_START_FAILED");
+            return Result.Fail("ERR_WG_START_FAILED", Describe(ex));
         }
 
         try
@@ -301,17 +301,17 @@ public sealed class WgTunnelSession(WgTunnelSession.IProcessHost processHost)
             }
             tunnel.WriteLine(ConfigTerminator);
         }
-        catch (Exception)
+        catch (Exception ex)
         {
             Stop(tunnel, persistKillSwitch);
-            return Result.Fail("ERR_WG_START_FAILED");
+            return Result.Fail("ERR_WG_START_FAILED", Describe(ex));
         }
 
         var failure = WaitForReady(tunnel, out var unprotected);
         if (failure is not null)
         {
             Stop(tunnel, persistKillSwitch);
-            return Result.Fail(failure);
+            return Result.Fail(failure.Value.Code, failure.Value.Detail);
         }
 
         _tunnel = tunnel;
@@ -495,8 +495,8 @@ public sealed class WgTunnelSession(WgTunnelSession.IProcessHost processHost)
         }
     }
 
-    /// <summary>Null when the tunnel came up; otherwise the error code to surface.</summary>
-    private static string? WaitForReady(IProcessHandle tunnel, out bool unprotected)
+    /// <summary>Null when the tunnel came up; otherwise the error code and why.</summary>
+    private static (string Code, string Detail)? WaitForReady(IProcessHandle tunnel, out bool unprotected)
     {
         unprotected = false;
         var deadline = DateTimeOffset.UtcNow + ReadyTimeout;
@@ -505,17 +505,30 @@ public sealed class WgTunnelSession(WgTunnelSession.IProcessHost processHost)
             // Null means the child's stdout ended: it exited without ever being
             // ready, which is what a refused adapter looks like from here.
             var line = tunnel.ReadLine();
-            if (line is null) return "ERR_WG_START_FAILED";
+            if (line is null)
+            {
+                var exited = tunnel.HasExited ? "the tunnel process exited" : "the tunnel pipe closed";
+                return ("ERR_WG_START_FAILED", exited);
+            }
             var trimmed = line.Trim();
+            if (trimmed.Length == 0) continue;
             if (trimmed == LeakProtectionFailedLine)
             {
                 unprotected = true;
                 continue;
             }
             if (trimmed == ReadyLine) return null;
-            if (trimmed == NoHandshakeLine) return "ERR_WG_NO_HANDSHAKE";
+            if (trimmed == NoHandshakeLine) return ("ERR_WG_NO_HANDSHAKE", "the phone never answered the handshake");
         }
-        return "ERR_WG_START_FAILED";
+        return ("ERR_WG_START_FAILED", "timed out waiting for the tunnel");
+    }
+
+    private static string Describe(Exception ex)
+    {
+        if (ex is System.ComponentModel.Win32Exception win32)
+            return $"Windows error {win32.NativeErrorCode}: {win32.Message}";
+        var inner = ex.InnerException is null ? "" : $" ({ex.InnerException.Message})";
+        return ex.Message + inner;
     }
 
     /// <summary>
@@ -659,11 +672,15 @@ public sealed class ElevatedTunnelHost(string executablePath) : WgTunnelSession.
         Process process;
         try
         {
-            var info = new ProcessStartInfo(executablePath, $"{arguments} -config-pipe {name}")
+            if (string.IsNullOrWhiteSpace(executablePath))
+                throw new InvalidOperationException("relaywg-client path was empty");
+            var info = new ProcessStartInfo
             {
+                FileName = executablePath,
+                Arguments = $"{arguments} -config-pipe {name}",
                 UseShellExecute = true,
                 Verb = "runas", // the elevation prompt, for this one process
-                CreateNoWindow = true,
+                WorkingDirectory = Path.GetDirectoryName(executablePath) ?? string.Empty,
                 WindowStyle = ProcessWindowStyle.Hidden,
             };
             process = Process.Start(info)

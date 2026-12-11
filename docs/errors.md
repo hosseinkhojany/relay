@@ -61,6 +61,8 @@ Input-validation codes (bad scan / bad typed code) never touch the system and re
 | `ERR_ADB_DEVICE_NOT_READY` | Error | The phone is listed but `offline` or otherwise not ready | Unplug and replug |
 | `ERR_ADB_FORWARD_FAILED` | Error | `adb forward tcp:0 tcp:47655` or `tcp:51821` failed | Unplug and replug, then try again |
 | `ERR_ADB_PHONE_NOT_SHARING` | Error | After `am start … START_ADB`, the phone did not listen on 47655 and 51821 within 20 s | Open Relay on the phone, tap ADB USB Bridge, try again |
+| `ERR_ADB_WIRELESS_PAIR_FAILED` | Error | *Wireless debugging*: `adb pair` did not print `Successfully paired` | On the phone, open Pair device with pairing code again and use the new 6-digit code. The address is the one on that dialog |
+| `ERR_ADB_WIRELESS_CONNECT_FAILED` | Error | Paired, but `adb mdns services` did not show a connect port and none was typed | Enter the port on the Wireless debugging page (not the pairing dialog) and try again |
 | `ERR_PAIRING_DENIED` | Error | The person holding the phone declined this computer, or did not answer within 60 s | Tap Allow on the phone, then try the code again |
 | `ERR_PAIRING_VERSION` | Error | The phone speaks an older pairing version than this PC | Update Relay on the phone |
 | `ERR_WG_ALREADY_RUNNING` | Error | A tunnel is already up; a second would fight it for the adapter | Disconnect first (the button does it) |

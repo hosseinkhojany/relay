@@ -53,7 +53,7 @@ public sealed partial class MainWindow : Window
     private readonly LanDiscovery _discovery = new();
     private CameraQrScanner? _scanner;
     private long _lastPreviewTicks;
-    private enum InputMode { None, Scanning, Code, Pairing }
+    private enum InputMode { None, Scanning, Code, Wireless, Pairing }
     private InputMode _mode = InputMode.None;
     private string? _localError;
     private long _shownAtTick;
@@ -426,7 +426,8 @@ public sealed partial class MainWindow : Window
     {
         foreach (var button in new[]
         {
-            ScanButton, EnterCodeButton, ConnectAdbButton, ScanCancelButton, CodeConnectButton,
+            ScanButton, EnterCodeButton, ConnectAdbButton, ConnectWirelessButton, ScanCancelButton, CodeConnectButton,
+            WirelessGoButton, WirelessCancelButton,
             CodeCancelButton, BusyCancelButton, DisconnectButton,
             ErrorPrimaryButton, ErrorDismissButton,
         })
@@ -511,6 +512,7 @@ public sealed partial class MainWindow : Window
         var target = _visiblePanel switch
         {
             _ when ReferenceEquals(_visiblePanel, CodePanel) => (Control)CodeBox,
+            _ when ReferenceEquals(_visiblePanel, WirelessPanel) => WirelessAddressBox,
             _ when ReferenceEquals(_visiblePanel, ConnectedPanel) => DisconnectButton,
             _ when ReferenceEquals(_visiblePanel, ErrorPanel) =>
                 ErrorPrimaryButton.Visibility == Visibility.Visible
@@ -531,6 +533,15 @@ public sealed partial class MainWindow : Window
         EnterCodeButton.Content = Strings.Get("EnterCode");
         ConnectAdbButton.Content = Strings.Get("ConnectAdb");
         ToolTipService.SetToolTip(ConnectAdbButton, Strings.Get("ConnectAdbHint"));
+        ConnectWirelessButton.Content = Strings.Get("ConnectWireless");
+        ToolTipService.SetToolTip(ConnectWirelessButton, Strings.Get("ConnectWirelessHint"));
+        WirelessHintText.Text = Strings.Get("WirelessHint");
+        WirelessConnectBox.PlaceholderText = Strings.Get("WirelessPortPlaceholder");
+        WirelessGoButton.Content = Strings.Get("WirelessGo");
+        WirelessCancelButton.Content = Strings.Get("Cancel");
+        AutomationProperties.SetName(WirelessAddressBox, Strings.Get("WirelessAddressName"));
+        AutomationProperties.SetName(WirelessCodeBox, Strings.Get("WirelessCodeName"));
+        AutomationProperties.SetName(WirelessConnectBox, Strings.Get("WirelessPortName"));
         ScanHintText.Text = Strings.Get("ScanAiming");
         ScanCancelButton.Content = Strings.Get("Cancel");
         CodeHintText.Text = Strings.Get("CodeHint");
@@ -1003,10 +1014,12 @@ public sealed partial class MainWindow : Window
         // cable is gone, the phone stopped forwarding because its VPN is down,
         // or the phone stopped answering. All three keep the tunnel and hold
         // this PC's traffic rather than send it out some other way.
-        var usbLost = _controller.AdbLinkLost && state == "Connected";
+        var adbLost = _controller.AdbLinkLost && state == "Connected";
         var egressBlocked = _controller.PhoneEgressBlocked && state == "Connected";
-        var reconnecting = (_controller.Reconnecting || usbLost || egressBlocked) && state == "Connected";
-        var warningKey = usbLost ? "AdbUsbLost" : egressBlocked ? "PhoneVpnDown" : "Reconnecting";
+        var reconnecting = (_controller.Reconnecting || adbLost || egressBlocked) && state == "Connected";
+        var adbLostKey = _controller.AdbOverUsb ? "AdbUsbLost" : "AdbWirelessLost";
+        var adbLostStatus = _controller.AdbOverUsb ? "StatusUsbLost" : "StatusWirelessLost";
+        var warningKey = adbLost ? adbLostKey : egressBlocked ? "PhoneVpnDown" : "Reconnecting";
 
         // Float only while it is behaving like a popover. Once connected it
         // stays put instead of auto-hiding, and a small always-on-top panel
@@ -1021,6 +1034,7 @@ public sealed partial class MainWindow : Window
         ShowOnly(
             state == "Idle" && _mode == InputMode.Scanning ? ScanPanel
             : state == "Idle" && _mode == InputMode.Code ? CodePanel
+            : state == "Idle" && _mode == InputMode.Wireless ? WirelessPanel
             // Asking the phone happens before the controller has any state
             // of its own, so this is the one busy screen the window owns.
             : state == "Idle" && _mode == InputMode.Pairing ? BusyPanel
@@ -1045,7 +1059,7 @@ public sealed partial class MainWindow : Window
                 "Preparing" or "Advertising" => "LabelSecondary",
                 _ => "LabelQuaternary",
             },
-            reconnecting ? Strings.Get(usbLost ? "StatusUsbLost" : egressBlocked ? "StatusVpnDown" : "Reconnecting")
+            reconnecting ? Strings.Get(adbLost ? adbLostStatus : egressBlocked ? "StatusVpnDown" : "Reconnecting")
             : state switch
             {
                 "Connected" => Strings.Get("StatusConnected"),
@@ -1063,7 +1077,7 @@ public sealed partial class MainWindow : Window
             // used, rather than inferring it from the speed.
             var link = payload.Transport switch
             {
-                QrPayload.TransportAdb => "LinkAdb",
+                QrPayload.TransportAdb => _controller.AdbOverUsb ? "LinkAdb" : "LinkAdbWireless",
                 QrPayload.TransportWifiDirect => "LinkWifiDirect",
                 _ => _discovery.LinkStringKeyFor(payload.Host),
             };
@@ -1149,7 +1163,7 @@ public sealed partial class MainWindow : Window
     }
 
     private FrameworkElement[] AllPanels => new FrameworkElement[]
-        { IdlePanel, ScanPanel, CodePanel, BusyPanel, ConnectedPanel, ErrorPanel };
+        { IdlePanel, ScanPanel, CodePanel, WirelessPanel, BusyPanel, ConnectedPanel, ErrorPanel };
 
     /// <summary>
     /// Errors get a name and a next step, not one block of prose. The primary
@@ -1198,6 +1212,8 @@ public sealed partial class MainWindow : Window
             "ERR_ADB_DEVICE_NOT_READY" => ("ErrTitleAdb", "ErrAdbNotReady", "TryAgain"),
             "ERR_ADB_FORWARD_FAILED" => ("ErrTitleAdb", "ErrAdbForwardFailed", "TryAgain"),
             "ERR_ADB_PHONE_NOT_SHARING" => ("ErrTitleAdb", "ErrAdbPhoneNotSharing", "TryAgain"),
+            "ERR_ADB_WIRELESS_PAIR_FAILED" => ("ErrTitleAdbWireless", "ErrAdbWirelessPair", "WirelessDebug"),
+            "ERR_ADB_WIRELESS_CONNECT_FAILED" => ("ErrTitleAdbWireless", "ErrAdbWirelessConnect", "WirelessDebug"),
             "ERR_WG_STOP_FAILED" => ("ErrTitleTunnel", "ErrWgStopFailed", "Disconnect"),
             // A code this build has no words for. It used to borrow the
             // retired proxy's message, which told people about a system setting
@@ -1971,6 +1987,74 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void OnConnectWirelessClick(object sender, RoutedEventArgs e)
+    {
+        _localError = null;
+        _mode = InputMode.Wireless;
+        Render();
+        UpdateWirelessButton();
+        WirelessAddressBox.Focus(FocusState.Programmatic);
+    }
+
+    private void OnWirelessChanged(object sender, TextChangedEventArgs e) => UpdateWirelessButton();
+
+    private void UpdateWirelessButton()
+    {
+        WirelessGoButton.IsEnabled = AdbOutput.ParseWirelessRequest(
+            WirelessAddressBox.Text, WirelessCodeBox.Text, WirelessConnectBox.Text) is not null;
+    }
+
+    private async void OnWirelessGoClick(object sender, RoutedEventArgs e)
+    {
+        if (_connecting) return;
+        var request = AdbOutput.ParseWirelessRequest(
+            WirelessAddressBox.Text, WirelessCodeBox.Text, WirelessConnectBox.Text);
+        if (request is null) return;
+        _connecting = true;
+        _localError = null;
+        var asked = request.Value;
+        _lastAttempt = () => ConnectViaWirelessAsync(asked);
+        try
+        {
+            await ConnectViaWirelessAsync(asked);
+        }
+        finally
+        {
+            _connecting = false;
+        }
+    }
+
+    /// <summary>
+    /// Wireless debugging without a cable: pair with the code on the phone,
+    /// connect, then the same forwarded pairing a USB session uses.
+    /// </summary>
+    private async Task ConnectViaWirelessAsync(AdbOutput.WirelessRequest request)
+    {
+        BusyText.Text = Strings.Get("BusyWireless");
+        BusyDetailText.Text = Strings.Get("BusyWirelessDetail");
+        _mode = InputMode.Pairing;
+        Render();
+
+        var prepared = await _controller.PrepareWirelessAdbAsync(
+            request.Host, request.PairPort, request.Code, request.ConnectPort);
+        if (!prepared.Ok)
+        {
+            _mode = InputMode.None;
+            ShowLocalError(prepared.ErrorCode ?? "ERR_ADB_WIRELESS_CONNECT_FAILED");
+            return;
+        }
+        var payload = await PairAsync(
+            "127.0.0.1", prepared.LocalPairingPort, prepared.DeviceName, forceTransport: QrPayload.TransportAdb);
+        if (payload is not null)
+        {
+            await _controller.ConnectAsync(payload);
+        }
+        else
+        {
+            _controller.ReleaseAdb();
+        }
+    }
+
     /// <summary>Where a phone offers configurations (/shared/pairing-beacon.md).</summary>
     private const int PairingDefaultPort = 47655;
 
@@ -2183,6 +2267,10 @@ public sealed partial class MainWindow : Window
             case "EnterCodeInstead":
                 _controller.DismissError();
                 OnEnterCodeClick(sender, e);
+                break;
+            case "WirelessDebug":
+                _controller.DismissError();
+                OnConnectWirelessClick(sender, e);
                 break;
             case "Disconnect":
                 await _controller.DisconnectAsync();

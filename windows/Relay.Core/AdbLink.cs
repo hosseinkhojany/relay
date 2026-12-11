@@ -63,8 +63,25 @@ public static class AdbOutput
     /// cable is what was asked for. Two ready phones on cables is a question
     /// only the person can answer, so it is an error rather than a guess.
     /// </summary>
-    public static (Pick Result, AdbDevice? Device) Choose(IReadOnlyList<AdbDevice> devices)
+    public static (Pick Result, AdbDevice? Device) Choose(IReadOnlyList<AdbDevice> devices) =>
+        Choose(devices, preferHost: null);
+
+    /// <summary>
+    /// Same as <see cref="Choose(IReadOnlyList{AdbDevice})"/>, except a wireless
+    /// pairing that just succeeded asks for the phone it paired. That phone's
+    /// serial contains its address (<c>192.168.1.20:41555</c>), and a cable that
+    /// happens to be plugged in must not steal the session.
+    /// </summary>
+    public static (Pick Result, AdbDevice? Device) Choose(IReadOnlyList<AdbDevice> devices, string? preferHost)
     {
+        if (!string.IsNullOrWhiteSpace(preferHost))
+        {
+            var matched = devices.Where(d => d.Ready &&
+                d.Serial.Contains(preferHost, StringComparison.Ordinal)).ToList();
+            if (matched.Count == 1) return (Pick.Ok, matched[0]);
+            var wireless = devices.Where(d => d.Ready && !d.OverUsb).ToList();
+            if (wireless.Count == 1) return (Pick.Ok, wireless[0]);
+        }
         if (devices.Count == 0) return (Pick.NoDevice, null);
         var ready = devices.Where(d => d.Ready).ToList();
         if (ready.Count == 0)
@@ -76,6 +93,108 @@ public static class AdbOutput
         var usb = ready.Where(d => d.OverUsb).ToList();
         var pool = usb.Count > 0 ? usb : ready;
         return pool.Count == 1 ? (Pick.Ok, pool[0]) : (Pick.Multiple, null);
+    }
+
+    /// <summary>An <c>address:port</c> from the phone's wireless-debugging screen.</summary>
+    public readonly record struct AdbEndpoint(string Host, int Port);
+
+    /// <summary>
+    /// What the pairing dialog on the phone shows, plus the optional port from
+    /// the Wireless debugging page (a different port). Null when the text is
+    /// not something adb can pair with.
+    /// </summary>
+    public readonly record struct WirelessRequest(string Host, int PairPort, string Code, int? ConnectPort);
+
+    /// <summary>IPv4, the only shape the phone prints on that screen.</summary>
+    public static bool IsIpv4(string host)
+    {
+        var parts = host.Split('.');
+        if (parts.Length != 4) return false;
+        foreach (var part in parts)
+        {
+            if (part.Length is < 1 or > 3) return false;
+            if (!int.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out var octet) || octet > 255)
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary><c>192.168.1.20:37055</c>. Anything else is not a pairing address.</summary>
+    public static AdbEndpoint? ParseEndpoint(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var trimmed = text.Trim();
+        var colon = trimmed.LastIndexOf(':');
+        if (colon <= 0 || colon == trimmed.Length - 1) return null;
+        var host = trimmed[..colon];
+        if (!IsIpv4(host)) return null;
+        if (!int.TryParse(trimmed[(colon + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var port) ||
+            port is < 1 or > 65535)
+            return null;
+        return new AdbEndpoint(host, port);
+    }
+
+    /// <summary>The six digits on the pairing dialog. A shorter code is a different screen.</summary>
+    public static bool IsPairingCode(string text) =>
+        text.Length == 6 && text.All(char.IsDigit);
+
+    /// <summary>
+    /// Reads the three fields. The connection port may be empty (then adb's
+    /// mDNS lookup supplies it), a bare port, or <c>host:port</c> for the same
+    /// host. A second, different host is a typo, not a guess.
+    /// </summary>
+    public static WirelessRequest? ParseWirelessRequest(string? address, string? code, string? connect)
+    {
+        var endpoint = ParseEndpoint(address);
+        var digits = (code ?? string.Empty).Trim();
+        if (endpoint is null || !IsPairingCode(digits)) return null;
+        if (string.IsNullOrWhiteSpace(connect))
+            return new WirelessRequest(endpoint.Value.Host, endpoint.Value.Port, digits, null);
+
+        var extra = connect.Trim();
+        if (int.TryParse(extra, NumberStyles.None, CultureInfo.InvariantCulture, out var port) &&
+            port is > 0 and <= 65535)
+            return new WirelessRequest(endpoint.Value.Host, endpoint.Value.Port, digits, port);
+
+        var other = ParseEndpoint(extra);
+        if (other is null || !string.Equals(other.Value.Host, endpoint.Value.Host, StringComparison.Ordinal))
+            return null;
+        return new WirelessRequest(endpoint.Value.Host, endpoint.Value.Port, digits, other.Value.Port);
+    }
+
+    /// <summary><c>adb pair</c> prints this and exits 0 when the phone accepted the code.</summary>
+    public static bool PairSucceeded(int exitCode, string output) =>
+        exitCode == 0 && output.Contains("Successfully paired", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary><c>adb connect</c> prints "connected to" or "already connected to".</summary>
+    public static bool ConnectSucceeded(int exitCode, string output) =>
+        exitCode == 0 && output.Contains("connected to", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The connection port from <c>adb mdns services</c>. The pairing port and
+    /// this port are different; using the pairing port here never connects.
+    /// Prefers the service whose address is <paramref name="host"/>. One
+    /// discovered phone with a different spelling still counts.
+    /// </summary>
+    public static int? ParseMdnsConnectPort(string output, string host)
+    {
+        int? only = null;
+        var services = 0;
+        foreach (var raw in output.Split('\n'))
+        {
+            var line = raw.Trim();
+            if (!line.Contains("_adb-tls-connect", StringComparison.Ordinal)) continue;
+            foreach (var token in line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var endpoint = ParseEndpoint(token);
+                if (endpoint is null) continue;
+                services++;
+                if (string.Equals(endpoint.Value.Host, host, StringComparison.Ordinal))
+                    return endpoint.Value.Port;
+                only = endpoint.Value.Port;
+            }
+        }
+        return services == 1 ? only : null;
     }
 
     /// <summary>
@@ -230,6 +349,9 @@ public sealed class AdbSession(IAdbRunner runner) : IDisposable
 
     public string? Serial { get; private set; }
     public string? Model { get; private set; }
+
+    /// <summary>False when this session was paired with wireless debugging, not a cable.</summary>
+    public bool OverUsb { get; private set; } = true;
     public int LocalPairingPort { get; private set; }
     public int LocalWgPort { get; private set; }
 
@@ -251,6 +373,8 @@ public sealed class AdbSession(IAdbRunner runner) : IDisposable
         public const string NotReady = "ERR_ADB_DEVICE_NOT_READY";
         public const string ForwardFailed = "ERR_ADB_FORWARD_FAILED";
         public const string PhoneNotListening = "ERR_ADB_PHONE_NOT_SHARING";
+        public const string WirelessPairFailed = "ERR_ADB_WIRELESS_PAIR_FAILED";
+        public const string WirelessConnectFailed = "ERR_ADB_WIRELESS_CONNECT_FAILED";
     }
 
     /// <summary>
@@ -258,11 +382,51 @@ public sealed class AdbSession(IAdbRunner runner) : IDisposable
     /// forwards both ports. Returns null on success, or an error code.
     /// Blocking: call it off the UI thread.
     /// </summary>
-    public string? Prepare(TimeSpan phoneStartTimeout)
+    public string? Prepare(TimeSpan phoneStartTimeout) => Prepare(phoneStartTimeout, preferHost: null);
+
+    /// <summary>
+    /// Pairs with Android 11+ wireless debugging, then does the same forwards
+    /// as a cable. <paramref name="connectPort"/> is the port on the Wireless
+    /// debugging page. When it is omitted, <c>adb mdns services</c> is asked.
+    /// </summary>
+    public string? PairWireless(string host, int pairPort, string code, int? connectPort, TimeSpan phoneStartTimeout)
+    {
+        var (exit, output) = runner.Run(
+            ["pair", $"{host}:{pairPort.ToString(CultureInfo.InvariantCulture)}", code],
+            TimeSpan.FromSeconds(30));
+        if (!AdbOutput.PairSucceeded(exit, output)) return Errors.WirelessPairFailed;
+
+        var port = connectPort;
+        if (port is null)
+        {
+            var (mdnsExit, mdns) = runner.Run(["mdns", "services"], CommandTimeout);
+            if (mdnsExit == 0) port = AdbOutput.ParseMdnsConnectPort(mdns, host);
+        }
+        if (port is not null)
+        {
+            var (connectExit, connectOutput) = runner.Run(
+                ["connect", $"{host}:{port.Value.ToString(CultureInfo.InvariantCulture)}"],
+                TimeSpan.FromSeconds(20));
+            if (!AdbOutput.ConnectSucceeded(connectExit, connectOutput))
+            {
+                var anyway = Prepare(phoneStartTimeout, host);
+                return anyway == Errors.NoDevice ? Errors.WirelessConnectFailed : anyway;
+            }
+        }
+
+        var prepared = Prepare(phoneStartTimeout, host);
+        return prepared == Errors.NoDevice ? Errors.WirelessConnectFailed : prepared;
+    }
+
+    /// <summary>
+    /// <paramref name="preferHost"/> is set after a wireless pair, so that phone
+    /// is chosen even when a cable is also plugged in.
+    /// </summary>
+    public string? Prepare(TimeSpan phoneStartTimeout, string? preferHost)
     {
         var (exit, output) = runner.Run(["devices", "-l"], CommandTimeout);
         if (exit != 0) return Errors.NoDevice;
-        var (pick, device) = AdbOutput.Choose(AdbOutput.ParseDevices(output));
+        var (pick, device) = AdbOutput.Choose(AdbOutput.ParseDevices(output), preferHost);
         switch (pick)
         {
             case AdbOutput.Pick.NoDevice: return Errors.NoDevice;
@@ -272,6 +436,7 @@ public sealed class AdbSession(IAdbRunner runner) : IDisposable
         }
         Serial = device!.Serial;
         Model = device.Model;
+        OverUsb = device.OverUsb;
 
         // Ask the phone to start its ADB session. Harmless when it already
         // shares: the app acts on it only from Idle.

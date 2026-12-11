@@ -217,4 +217,118 @@ public class AdbLinkTests
         var none = new FakeAdb { Plugged = false };
         Assert.Equal(AdbSession.Errors.NoDevice, new AdbSession(none).Prepare(TimeSpan.FromSeconds(1)));
     }
+
+    [Theory]
+    [InlineData("192.168.1.20:37055", "123456", "", true)]
+    [InlineData("192.168.1.20:37055", "123456", "41555", true)]
+    [InlineData("192.168.1.20:37055", "123456", "192.168.1.20:41555", true)]
+    [InlineData("192.168.1.20", "123456", "", false)]
+    [InlineData("192.168.1.20:37055", "12345", "", false)]
+    [InlineData("192.168.1.20:37055", "123456", "10.0.0.2:1", false)]
+    public void A_wireless_request_is_the_pairing_dialog(string address, string code, string connect, bool ok)
+    {
+        var parsed = AdbOutput.ParseWirelessRequest(address, code, connect);
+        Assert.Equal(ok, parsed is not null);
+    }
+
+    [Fact]
+    public void Mdns_connect_port_is_not_the_pairing_port()
+    {
+        const string mdns = """
+            List of discovered mdns services
+            adb-abc	_adb-tls-pairing._tcp	192.168.1.20:37055
+            adb-abc	_adb-tls-connect._tcp	192.168.1.20:41555
+            """;
+        Assert.Equal(41555, AdbOutput.ParseMdnsConnectPort(mdns, "192.168.1.20"));
+    }
+
+    [Fact]
+    public void Wireless_pairing_then_uses_that_phone_even_if_a_cable_is_plugged_in()
+    {
+        var adb = new ScriptedAdb();
+        using var session = new AdbSession(adb);
+        Assert.Null(session.PairWireless("192.168.1.20", 37055, "123456", connectPort: null, TimeSpan.FromSeconds(2)));
+        Assert.Contains("pair 192.168.1.20:37055 123456", adb.Calls);
+        Assert.Contains("connect 192.168.1.20:41555", adb.Calls);
+        Assert.Equal("192.168.1.20:41555", session.Serial);
+        Assert.False(session.OverUsb);
+        Assert.Equal(AdbSession.PhoneWgTcpPort, adb.Forwards[session.LocalWgPort]);
+    }
+
+    [Fact]
+    public void A_rejected_pairing_code_stops_before_any_forward()
+    {
+        var adb = new ScriptedAdb { PairOk = false };
+        using var session = new AdbSession(adb);
+        Assert.Equal(AdbSession.Errors.WirelessPairFailed,
+            session.PairWireless("192.168.1.20", 37055, "000000", null, TimeSpan.FromSeconds(1)));
+        Assert.DoesNotContain(adb.Calls, c => c.StartsWith("connect ", StringComparison.Ordinal));
+        Assert.Empty(adb.Forwards);
+    }
+
+    [Fact]
+    public void A_missing_debugging_port_asks_for_one()
+    {
+        var adb = new ScriptedAdb { Mdns = "" };
+        using var session = new AdbSession(adb);
+        Assert.Equal(AdbSession.Errors.WirelessConnectFailed,
+            session.PairWireless("192.168.1.20", 37055, "123456", null, TimeSpan.FromSeconds(1)));
+    }
+
+    /// <summary>Wireless debugging as adb would answer it, with a cable also present.</summary>
+    private sealed class ScriptedAdb : IAdbRunner
+    {
+        public readonly List<string> Calls = [];
+        public readonly Dictionary<int, int> Forwards = new();
+        public bool PairOk = true;
+        public string Mdns = """
+            List of discovered mdns services
+            adb-abc	_adb-tls-connect._tcp	192.168.1.20:41555
+            """;
+        private int _nextPort = 50100;
+        private bool _sharing;
+        private bool _connected;
+
+        public (int ExitCode, string Output) Run(IReadOnlyList<string> args, TimeSpan timeout)
+        {
+            var line = string.Join(' ', args);
+            Calls.Add(line);
+            if (line.StartsWith("pair ", StringComparison.Ordinal))
+                return PairOk ? (0, "Successfully paired to 192.168.1.20:37055\n") : (1, "Failed: wrong password\n");
+            if (line == "mdns services") return (0, Mdns);
+            if (line.StartsWith("connect ", StringComparison.Ordinal))
+            {
+                _connected = true;
+                return (0, "connected to 192.168.1.20:41555\n");
+            }
+            if (line == "devices -l")
+                return _connected
+                    ? (0, """
+                        List of devices attached
+                        R58M12345ABC           device usb:1-1 model:SM_A307FN
+                        192.168.1.20:41555     device model:Pixel_7
+
+                        """)
+                    : (0, "List of devices attached\n");
+            if (line.StartsWith("-s 192.168.1.20:41555 shell cat /proc/net/tcp", StringComparison.Ordinal))
+                return (0, _sharing
+                    ? "0: 0100007F:CA6D 00000000:0000 0A x\n0: 00000000000000000000000000000000:BA27 0:0 0A x\n"
+                    : "");
+            if (line.StartsWith("-s 192.168.1.20:41555 shell am start", StringComparison.Ordinal))
+            {
+                _sharing = true;
+                return (0, "Starting: Intent");
+            }
+            if (line.StartsWith("-s 192.168.1.20:41555 forward tcp:", StringComparison.Ordinal))
+            {
+                var parts = line.Split(' ');
+                var local = int.Parse(parts[3]["tcp:".Length..]);
+                var remote = int.Parse(parts[4]["tcp:".Length..]);
+                var assigned = local == 0 ? _nextPort++ : local;
+                Forwards[assigned] = remote;
+                return (0, local == 0 ? $"{assigned}\n" : "");
+            }
+            return (1, "unexpected: " + line);
+        }
+    }
 }

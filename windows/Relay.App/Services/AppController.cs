@@ -14,11 +14,11 @@ namespace Relay.App.Services;
 /// </summary>
 public sealed class AppController(IProxyStore proxyStore, IBackupStore backupStore)
 {
-    public static AppController Instance { get; } =
-        new(new WinInetProxyStore(), new FileBackupStore());
-
-    private readonly ProxySession _session = new(proxyStore, backupStore);
-
+    // These two must be initialized before Instance. Instance's constructor
+    // runs the field initializer that builds the tunnel host, and a static
+    // field declared below Instance is still null at that moment — Process.Start
+    // then fails with "a file name has not been provided" while a later log
+    // line, after static init has finished, shows the real path.
     private static readonly string TunnelExecutablePath =
         Path.Combine(AppContext.BaseDirectory, "relaywg-client.exe");
 
@@ -26,6 +26,11 @@ public sealed class AppController(IProxyStore proxyStore, IBackupStore backupSto
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "Relay",
         "persistent-killswitch.armed");
+
+    public static AppController Instance { get; } =
+        new(new WinInetProxyStore(), new FileBackupStore());
+
+    private readonly ProxySession _session = new(proxyStore, backupStore);
 
     /// <summary>
     /// Full Mode's tunnel. The client sits beside Relay.exe, with wintun.dll
@@ -72,8 +77,11 @@ public sealed class AppController(IProxyStore proxyStore, IBackupStore backupSto
     /// </summary>
     public bool PhoneEgressBlocked { get; private set; }
 
-    /// <summary>True while an ADB USB session's phone is not reachable over adb.</summary>
+    /// <summary>True while an ADB session's phone is not reachable over adb.</summary>
     public bool AdbLinkLost { get; private set; }
+
+    /// <summary>False when the current ADB session was paired over wireless debugging.</summary>
+    public bool AdbOverUsb { get; private set; } = true;
 
     /// <summary>The ADB USB session in use, if any: the phone and the forwards made for it.</summary>
     private AdbSession? _adb;
@@ -107,15 +115,52 @@ public sealed class AppController(IProxyStore proxyStore, IBackupStore backupSto
             session.Dispose();
             return new AdbPrepared(false, error, 0, null);
         }
+        return HoldAdbSession(session);
+    }
+
+    /// <summary>
+    /// Wireless debugging, for a PC with no cable. The phone must be showing
+    /// Developer options → Wireless debugging → Pair device with pairing code.
+    /// After the pair, the same forwards as a cable are made.
+    /// </summary>
+    public async Task<AdbPrepared> PrepareWirelessAdbAsync(string host, int pairPort, string code, int? connectPort)
+    {
+        ReleaseAdb();
+        var runner = AdbProcessRunner.Locate(AppContext.BaseDirectory);
+        if (runner is null)
+        {
+            LocalLog.Add("ADB: adb.exe not found (Android platform-tools)");
+            return new AdbPrepared(false, "ERR_ADB_NOT_FOUND", 0, null);
+        }
+        LocalLog.Add($"ADB: pairing wireless debugging at {host}:{pairPort}");
+        var session = new AdbSession(runner);
+        var error = await Task.Run(() => session.PairWireless(host, pairPort, code, connectPort, TimeSpan.FromSeconds(20)));
+        if (error is not null)
+        {
+            LocalLog.Add($"ADB: wireless debugging did not connect: {error}");
+            session.Dispose();
+            return new AdbPrepared(false, error, 0, null);
+        }
+        return HoldAdbSession(session);
+    }
+
+    private AdbPrepared HoldAdbSession(AdbSession session)
+    {
         LocalLog.Add(
             $"ADB: {session.Model ?? session.Serial} ready; pairing 127.0.0.1:{session.LocalPairingPort} -> phone:{AdbSession.PhonePairingPort}, " +
             $"tunnel {session.WgEndpoint} -> phone:{AdbSession.PhoneWgTcpPort}");
+        var overUsb = session.OverUsb;
+        AdbOverUsb = overUsb;
         session.LinkLostChanged += lost =>
         {
             AdbLinkLost = lost;
             LocalLog.Add(lost
-                ? "ADB: the phone is gone from USB/adb — waiting for it to come back"
-                : "ADB: the phone is back on USB; forwards restored");
+                ? overUsb
+                    ? "ADB: the phone is gone from USB/adb — waiting for it to come back"
+                    : "ADB: the phone is gone from wireless debugging — waiting for it to come back"
+                : overUsb
+                    ? "ADB: the phone is back on USB; forwards restored"
+                    : "ADB: the phone is back on wireless debugging; forwards restored");
             StateChanged?.Invoke();
         };
         lock (_adbGate) _adb = session;
@@ -375,6 +420,7 @@ public sealed class AppController(IProxyStore proxyStore, IBackupStore backupSto
         {
             LocalLog.Add($"Full Mode: dialling {payload.Host}:{payload.Port}");
         }
+        LocalLog.Add($"Tunnel executable: {TunnelExecutablePath} exists={File.Exists(TunnelExecutablePath)}");
 
         WgTunnelSession.Result started;
         try
@@ -389,7 +435,9 @@ public sealed class AppController(IProxyStore proxyStore, IBackupStore backupSto
         }
         if (!started.Ok)
         {
-            LocalLog.Add($"Tunnel did not start: {started.ErrorCode}");
+            LocalLog.Add(string.IsNullOrWhiteSpace(started.Detail)
+                ? $"Tunnel did not start: {started.ErrorCode}"
+                : $"Tunnel did not start: {started.ErrorCode} — {started.Detail}");
             Fail(started.ErrorCode!);
             return;
         }

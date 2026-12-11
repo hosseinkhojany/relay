@@ -133,6 +133,8 @@
                         Click="OnEnterCodeClick" />
                 <Button x:Name="ConnectAdbButton" Style="{StaticResource QuietButton}"
                         Click="OnConnectAdbClick" />
+                <Button x:Name="ConnectWirelessButton" Style="{StaticResource QuietButton}"
+                        Click="OnConnectWirelessClick" />
             </StackPanel>
 
             <!-- Scanning ────────────────────────────────────────-->
@@ -214,6 +216,47 @@
                 <HyperlinkButton x:Name="CodeModeLink" HorizontalAlignment="Center"
                                  Click="OnCodeModeClick" />
                 <Button x:Name="CodeCancelButton" Style="{StaticResource QuietButton}"
+                        Click="OnCancelClick" />
+            </StackPanel>
+
+            <!-- Wireless debugging ────────────────────────────────────────-->
+            <StackPanel x:Name="WirelessPanel" VerticalAlignment="Center" Spacing="10"
+                        Visibility="Collapsed">
+                <TextBlock x:Name="WirelessHintText" Style="{StaticResource FootnoteText}"
+                           Margin="6,0,6,0" />
+                <TextBox x:Name="WirelessAddressBox" PlaceholderText="192.168.0.10:37000"
+                         FlowDirection="LeftToRight"
+                         FontFamily="{StaticResource FontMono}"
+                         TextAlignment="Center" MinHeight="44"
+                         CornerRadius="{StaticResource ControlCorner}"
+                         Background="{StaticResource FillSecondary}"
+                         Foreground="{StaticResource LabelPrimary}"
+                         BorderBrush="{StaticResource HairlineBrush}"
+                         VerticalContentAlignment="Center"
+                         TextChanged="OnWirelessChanged" />
+                <TextBox x:Name="WirelessCodeBox" PlaceholderText="000000" MaxLength="6"
+                         InputScope="Number" FlowDirection="LeftToRight"
+                         FontFamily="{StaticResource FontMono}"
+                         FontSize="{StaticResource SizeTitle}"
+                         TextAlignment="Center" CharacterSpacing="80" MinHeight="52"
+                         CornerRadius="{StaticResource ControlCorner}"
+                         Background="{StaticResource FillSecondary}"
+                         Foreground="{StaticResource LabelPrimary}"
+                         BorderBrush="{StaticResource HairlineBrush}"
+                         VerticalContentAlignment="Center"
+                         TextChanged="OnWirelessChanged" />
+                <TextBox x:Name="WirelessConnectBox" FlowDirection="LeftToRight"
+                         FontFamily="{StaticResource FontMono}"
+                         TextAlignment="Center" MinHeight="40"
+                         CornerRadius="{StaticResource ControlCorner}"
+                         Background="{StaticResource FillSecondary}"
+                         Foreground="{StaticResource LabelPrimary}"
+                         BorderBrush="{StaticResource HairlineBrush}"
+                         VerticalContentAlignment="Center"
+                         TextChanged="OnWirelessChanged" />
+                <Button x:Name="WirelessGoButton" Style="{StaticResource PrimaryButton}"
+                        IsEnabled="False" Click="OnWirelessGoClick" />
+                <Button x:Name="WirelessCancelButton" Style="{StaticResource QuietButton}"
                         Click="OnCancelClick" />
             </StackPanel>
 
