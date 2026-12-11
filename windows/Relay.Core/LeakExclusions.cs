@@ -101,6 +101,27 @@ public sealed record LeakExclusions
         }
     }
 
+    /// <summary>
+    /// Adds one phone's IPv4 address as a /32 exclusion. Used for wireless
+    /// debugging: adb's TCP connection to the phone carries the whole tunnel,
+    /// and without this the client resets it at start-up and WFP blocks it.
+    /// Only that one host is opened, never the LAN. Anything that is not a
+    /// plain IPv4 address leaves the exclusions unchanged.
+    /// </summary>
+    public LeakExclusions WithPhoneHost(string? ipv4)
+    {
+        if (string.IsNullOrWhiteSpace(ipv4) ||
+            !IPAddress.TryParse(ipv4.Trim(), out var ip) ||
+            ip.AddressFamily != AddressFamily.InterNetwork ||
+            IPAddress.IsLoopback(ip) ||
+            ip.Equals(IPAddress.Any) ||
+            ip.Equals(IPAddress.Broadcast))
+            return this;
+        var host = $"{ip}/32";
+        if (ExcludeCidrs.Contains(host, StringComparer.OrdinalIgnoreCase)) return this;
+        return this with { ExcludeCidrs = [.. ExcludeCidrs, host] };
+    }
+
     /// <summary>Validates and deduplicates app paths and CIDR prefixes, dropping unsafe entries.</summary>
     public LeakExclusions Sanitize(Action<string>? log = null)
     {

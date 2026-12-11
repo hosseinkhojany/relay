@@ -389,6 +389,20 @@ public class WgTunnelSessionTests
     }
 
     [Fact]
+    public void Wireless_adb_keeps_the_phone_address_out_of_leak_blocking_and_nothing_else()
+    {
+        var excl = LeakExclusions.Default.WithPhoneHost("192.168.1.20");
+        var args = WgTunnelSession.Arguments(
+            Params(), blockLeaks: true, exclusions: excl, wgTcpBridgeEndpoint: "127.0.0.1:50101");
+
+        // Without this the client resets adb's own TCP connection to the phone
+        // at start-up and WFP blocks it, and the tunnel inside it dies.
+        Assert.Contains("-exclude-cidrs 192.168.1.20/32", args);
+        Assert.DoesNotContain(WgTunnelSession.AllowLanArgument, args);
+        Assert.DoesNotContain(WgTunnelSession.DisableLeakBlockArgument, args);
+    }
+
+    [Fact]
     public void PersistentKillSwitchSendsDisconnectBeforeClosingPipeOnIntentionalStop()
     {
         var process = ReadyProcess();

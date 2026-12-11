@@ -86,6 +86,28 @@ held in the tunnel, so it does not leave by the PC's own network either.
 7. On Disconnect, failure or exit, removes both forwards
    (`adb forward --remove`).
 
+### Wireless debugging (no cable)
+
+The same bridge works over Android 11+ *Wireless debugging*: `adb pair`, then
+`adb connect`, then steps 3 to 7. The difference is that adb's own connection
+to the phone is TCP over Wi-Fi, not USB, and it leaves the PC outside the
+tunnel. Leak protection would reset that connection when the tunnel starts
+(`resetForeignConnections`) and WFP would then block it, so the tunnel inside
+it would die within a second. For a wireless session the Windows app therefore
+adds the phone's address, and only that address, as a `/32` exclusion
+(`LeakExclusions.WithPhoneHost`, passed as `-exclude-cidrs <ip>/32`). The rest
+of the LAN stays blocked. The local log shows
+`ADB wireless: <ip>/32 stays reachable outside the tunnel for adb`.
+
+On the phone nothing changes: adbd is a system process, and the connection it
+accepts on Wi-Fi is marked for the Wi-Fi network, so the VPN (lockdown
+included) does not capture its replies. Relay still talks to adbd over
+loopback only.
+
+If Wi-Fi drops briefly, the monitor runs `adb connect <ip>:<port>` before it
+reports the link as lost. If *Wireless debugging* was switched off on the
+phone, pair again: its port changes every time it is switched on.
+
 ---
 
 ## Hardware run (to be measured)

@@ -408,9 +408,22 @@ public sealed class AppController(IProxyStore proxyStore, IBackupStore backupSto
         // The forward this session made; the fixed default only for a forward
         // someone typed by hand.
         var tcpBridge = useAdbBridge ? (adb?.WgEndpoint ?? ClientPreferences.DefaultAdbTcpEndpoint) : null;
+        // Wireless debugging: adb reaches the phone over Wi-Fi, outside the
+        // tunnel. Leak protection would reset and block that connection, and
+        // the tunnel inside it would die with it.
+        string? adbPhoneHost = null;
+        if (useAdbBridge && adb is { OverUsb: false })
+        {
+            adbPhoneHost = adb.PhoneLanAddress;
+            LocalLog.Add(adbPhoneHost is null
+                ? "ADB wireless: the phone's address is unknown, so leak protection may cut adb's own link"
+                : $"ADB wireless: {adbPhoneHost}/32 stays reachable outside the tunnel for adb");
+        }
         if (useAdbBridge)
         {
-            LocalLog.Add($"Full Mode (ADB USB bridge): dialling {tcpBridge}");
+            LocalLog.Add(adb is { OverUsb: false }
+                ? $"Full Mode (ADB wireless bridge): dialling {tcpBridge}"
+                : $"Full Mode (ADB USB bridge): dialling {tcpBridge}");
         }
         else if (string.Equals(payload.Transport, QrPayload.TransportWifiDirect, StringComparison.OrdinalIgnoreCase))
         {
@@ -425,7 +438,7 @@ public sealed class AppController(IProxyStore proxyStore, IBackupStore backupSto
         WgTunnelSession.Result started;
         try
         {
-            started = await TunnelConnectLocked(payload.Wg, payload.Host, tcpBridge);
+            started = await TunnelConnectLocked(payload.Wg, payload.Host, tcpBridge, adbPhoneHost);
         }
         catch (Exception ex)
         {
@@ -627,14 +640,15 @@ public sealed class AppController(IProxyStore proxyStore, IBackupStore backupSto
     private Task<WgTunnelSession.Result> TunnelConnectLocked(
         WgParams wg,
         string host,
-        string? wgTcpBridgeEndpoint = null) =>
+        string? wgTcpBridgeEndpoint = null,
+        string? adbPhoneHost = null) =>
         Task.Run(() =>
         {
             lock (_sessionLock)
             {
                 var blockLeaks = LeakProtection.IsEnabled();
                 var hold = KillSwitch.IsEnabled();
-                var exclusions = LeakExclusions.LoadOrDefault(log: LocalLog.Add);
+                var exclusions = LeakExclusions.LoadOrDefault(log: LocalLog.Add).WithPhoneHost(adbPhoneHost);
                 var prefs = ClientPreferences.LoadOrDefault(warn: LocalLog.Add);
                 var effectiveWg = prefs.ApplyTo(wg);
                 if (!string.IsNullOrWhiteSpace(prefs.CustomDnsOverride))

@@ -25,6 +25,12 @@ Artifacts for every version are on the
   authorised phone, starts the phone's USB session, forwards the ports (adb
   chooses free local ports), re-forwards after a replug, and removes the
   forwards on disconnect.
+- **ADB over wireless debugging (no cable) keeps its own link.** adb reaches the
+  phone over Wi-Fi, outside the tunnel. The tunnel's leak protection used to
+  reset that connection at start-up and then block it, so the tunnel inside it
+  died at once. The phone's address alone (`/32`) is now excluded for that
+  session; the rest of the LAN stays blocked. A Wi-Fi blip runs `adb connect`
+  again before the link counts as lost. Not yet measured on hardware.
 - `scripts/adb-usb-verify.ps1` collects the evidence for a hardware run: exit
   IP, TCP, UDP, DNS, QUIC, IPv6, and a leak loop while the VPN is toggled.
 

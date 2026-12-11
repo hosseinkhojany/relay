@@ -134,6 +134,19 @@ public static class AdbOutput
         return new AdbEndpoint(host, port);
     }
 
+    /// <summary>
+    /// The phone's address for a wireless-debugging device. A serial made by
+    /// <c>adb connect</c> is <c>192.168.1.20:41555</c> and says it directly. One
+    /// found by mDNS (<c>adb-XXXX._adb-tls-connect._tcp</c>) does not, so the
+    /// address that was just paired stands in. Null when neither is known.
+    /// </summary>
+    public static string? WirelessAddress(string serial, string? pairedHost)
+    {
+        var fromSerial = ParseEndpoint(serial);
+        if (fromSerial is not null) return fromSerial.Value.Host;
+        return pairedHost is not null && IsIpv4(pairedHost.Trim()) ? pairedHost.Trim() : null;
+    }
+
     /// <summary>The six digits on the pairing dialog. A shorter code is a different screen.</summary>
     public static bool IsPairingCode(string text) =>
         text.Length == 6 && text.All(char.IsDigit);
@@ -352,6 +365,13 @@ public sealed class AdbSession(IAdbRunner runner) : IDisposable
 
     /// <summary>False when this session was paired with wireless debugging, not a cable.</summary>
     public bool OverUsb { get; private set; } = true;
+
+    /// <summary>
+    /// The phone's Wi-Fi address while adb reaches it over wireless debugging;
+    /// null on a cable. adb's own TCP connection goes to this address outside
+    /// the tunnel, so the tunnel must leave it alone or it cuts its own bridge.
+    /// </summary>
+    public string? PhoneLanAddress { get; private set; }
     public int LocalPairingPort { get; private set; }
     public int LocalWgPort { get; private set; }
 
@@ -437,6 +457,7 @@ public sealed class AdbSession(IAdbRunner runner) : IDisposable
         Serial = device!.Serial;
         Model = device.Model;
         OverUsb = device.OverUsb;
+        PhoneLanAddress = OverUsb ? null : AdbOutput.WirelessAddress(device.Serial, preferHost);
 
         // Ask the phone to start its ADB session. Harmless when it already
         // shares: the app acts on it only from Idle.
@@ -520,8 +541,15 @@ public sealed class AdbSession(IAdbRunner runner) : IDisposable
         // Nothing to look after once the forwards are gone; re-forwarding with
         // port 0 would open new ones nobody removes.
         if (_disposed || Serial is null || LocalPairingPort == 0 || LocalWgPort == 0) return;
-        var (exit, output) = runner.Run(["-s", Serial, "get-state"], CommandTimeout);
-        var online = exit == 0 && output.Trim().EndsWith("device", StringComparison.Ordinal);
+        var online = Online();
+        if (!online && !OverUsb && AdbOutput.ParseEndpoint(Serial) is not null)
+        {
+            // Wireless debugging has no cable to replug. A Wi-Fi blip drops the
+            // device; adb connect to the same address brings it back if the
+            // phone still has Wireless debugging on.
+            runner.Run(["connect", Serial], TimeSpan.FromSeconds(10));
+            online = Online();
+        }
         if (online && !ForwardsPresent())
         {
             // Back after an unplug, or adb's server restarted: either way the
@@ -530,6 +558,12 @@ public sealed class AdbSession(IAdbRunner runner) : IDisposable
                      Forward(LocalWgPort, PhoneWgTcpPort) is not null;
         }
         SetLinkLost(!online);
+    }
+
+    private bool Online()
+    {
+        var (exit, output) = runner.Run(["-s", Serial!, "get-state"], CommandTimeout);
+        return exit == 0 && output.Trim().EndsWith("device", StringComparison.Ordinal);
     }
 
     private bool ForwardsPresent()

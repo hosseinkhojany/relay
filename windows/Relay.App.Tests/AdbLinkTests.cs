@@ -252,7 +252,57 @@ public class AdbLinkTests
         Assert.Contains("connect 192.168.1.20:41555", adb.Calls);
         Assert.Equal("192.168.1.20:41555", session.Serial);
         Assert.False(session.OverUsb);
+        Assert.Equal("192.168.1.20", session.PhoneLanAddress);
         Assert.Equal(AdbSession.PhoneWgTcpPort, adb.Forwards[session.LocalWgPort]);
+    }
+
+    [Fact]
+    public void A_cable_has_no_lan_address_to_keep_open()
+    {
+        var adb = new FakeAdb { PhoneSharing = true };
+        using var session = new AdbSession(adb);
+        Assert.Null(session.Prepare(TimeSpan.FromSeconds(2)));
+        Assert.True(session.OverUsb);
+        Assert.Null(session.PhoneLanAddress);
+    }
+
+    [Theory]
+    [InlineData("192.168.1.20:41555", null, "192.168.1.20")]
+    [InlineData("192.168.1.20:41555", "10.0.0.5", "192.168.1.20")]
+    [InlineData("adb-abc-xyz._adb-tls-connect._tcp", "192.168.1.20", "192.168.1.20")]
+    [InlineData("adb-abc-xyz._adb-tls-connect._tcp", null, null)]
+    [InlineData("emulator-5554", null, null)]
+    public void The_wireless_address_comes_from_the_serial_or_the_pairing(string serial, string? paired, string? expected)
+    {
+        Assert.Equal(expected, AdbOutput.WirelessAddress(serial, paired));
+    }
+
+    [Fact]
+    public void A_wireless_drop_is_reconnected_before_it_counts_as_lost()
+    {
+        var adb = new ScriptedAdb();
+        using var session = new AdbSession(adb);
+        Assert.Null(session.PairWireless("192.168.1.20", 37055, "123456", connectPort: 41555, TimeSpan.FromSeconds(2)));
+        var (pairing, wg) = (session.LocalPairingPort, session.LocalWgPort);
+        var events = new List<bool>();
+        session.LinkLostChanged += events.Add;
+
+        // A Wi-Fi blip: adb drops the device and its forwards.
+        adb.Online = false;
+        adb.Forwards.Clear();
+        adb.Calls.Clear();
+        session.Tick();
+
+        Assert.Contains("connect 192.168.1.20:41555", adb.Calls);
+        Assert.Empty(events);
+        Assert.Equal(AdbSession.PhonePairingPort, adb.Forwards[pairing]);
+        Assert.Equal(AdbSession.PhoneWgTcpPort, adb.Forwards[wg]);
+
+        // Wireless debugging switched off on the phone: connect fails, and that is lost.
+        adb.Online = false;
+        adb.ConnectWorks = false;
+        session.Tick();
+        Assert.Equal([true], events);
     }
 
     [Fact]
@@ -281,6 +331,8 @@ public class AdbLinkTests
         public readonly List<string> Calls = [];
         public readonly Dictionary<int, int> Forwards = new();
         public bool PairOk = true;
+        public bool Online = true;
+        public bool ConnectWorks = true;
         public string Mdns = """
             List of discovered mdns services
             adb-abc	_adb-tls-connect._tcp	192.168.1.20:41555
@@ -298,9 +350,15 @@ public class AdbLinkTests
             if (line == "mdns services") return (0, Mdns);
             if (line.StartsWith("connect ", StringComparison.Ordinal))
             {
+                if (!ConnectWorks) return (1, "failed to connect to 192.168.1.20:41555\n");
                 _connected = true;
+                Online = true;
                 return (0, "connected to 192.168.1.20:41555\n");
             }
+            if (line == "-s 192.168.1.20:41555 get-state")
+                return Online ? (0, "device\n") : (1, "error: device '192.168.1.20:41555' not found\n");
+            if (line == "forward --list")
+                return (0, string.Concat(Forwards.Select(f => $"192.168.1.20:41555 tcp:{f.Key} tcp:{f.Value}\n")));
             if (line == "devices -l")
                 return _connected
                     ? (0, """

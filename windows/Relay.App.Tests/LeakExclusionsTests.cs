@@ -6,6 +6,32 @@ namespace Relay.App.Tests;
 public class LeakExclusionsTests
 {
     [Fact]
+    public void A_wireless_debugging_phone_opens_only_its_own_address()
+    {
+        var mine = LeakExclusions.Default with { ExcludeCidrs = ["10.9.0.0/16"] };
+        var with = mine.WithPhoneHost("192.168.1.20");
+        Assert.Equal(new[] { "10.9.0.0/16", "192.168.1.20/32" }, with.ExcludeCidrs);
+        Assert.False(with.AllowLan);
+        // Twice is once.
+        Assert.Equal(with.ExcludeCidrs, with.WithPhoneHost("192.168.1.20").ExcludeCidrs);
+        // Sanitize keeps it.
+        Assert.Contains("192.168.1.20/32", with.Sanitize().ExcludeCidrs);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("127.0.0.1")]
+    [InlineData("0.0.0.0")]
+    [InlineData("255.255.255.255")]
+    [InlineData("fe80::1")]
+    [InlineData("adb-abc._adb-tls-connect._tcp")]
+    public void Anything_but_a_plain_IPv4_host_changes_nothing(string? host)
+    {
+        Assert.Same(LeakExclusions.Default, LeakExclusions.Default.WithPhoneHost(host));
+    }
+
+    [Fact]
     public void DefaultsAreFailClosed()
     {
         var d = LeakExclusions.Default;
