@@ -64,6 +64,13 @@
                 <action android:name="io.relay.app.action.START_SHARING" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
+            <!-- Sent by the Windows app over adb to start an ADB USB session.
+                 It starts nothing a PC can use without the person's Allow:
+                 pairing still asks on the phone unless the PC is trusted. -->
+            <intent-filter>
+                <action android:name="io.relay.app.action.START_ADB" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
             <meta-data
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />

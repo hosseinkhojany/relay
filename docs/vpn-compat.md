@@ -298,6 +298,25 @@ of either (`Network.bindSocket` fails `EPERM`, `SO_BINDTODEVICE` needs
 `CAP_NET_RAW`). Saying so plainly is better than implying Relay can route around
 a policy the system is enforcing on purpose.
 
+### Over USB with ADB: no proxy, no LAN exemption needed
+
+The ADB USB session is the one arrangement that does not need the VPN app's
+cooperation. Over USB, the PC's WireGuard packets reach Relay over **loopback**
+(`adb forward` → adbd → `127.0.0.1`), and Relay replies over loopback too.
+Loopback is routed before any VPN or lockdown rule, so the replies are never
+captured. Relay stays **inside** the VPN, so its forwarded sockets enter the
+VPN's `tun` like any other app's.
+
+The session also **fails closed**. Forwarded sockets are bound to the VPN's
+network (`vpn:<handle>`). When the VPN drops, they fail, and the endpoint
+switches to `block:`. Nothing leaves by the phone's regular connection, and the
+PC is told so through the in-tunnel status port
+([`/shared/egress-status.md`](../shared/egress-status.md)). The cost is USB
+debugging.
+
+How it works, its limits and the hardware run: [`adb-usb-test.md`](adb-usb-test.md).
+The run is still to be measured.
+
 ## Hardware verification checklist (per VPN app)
 
 Since there is no local device loop, run this from an installable CI artifact

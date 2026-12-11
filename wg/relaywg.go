@@ -457,13 +457,30 @@ func (e *Endpoint) EnableICMPRelay(on bool) bool {
 	}
 	ref := t.out.Load()
 	if on && ref != nil {
-		if _, isSocks := ref.upstream.(socks5); isSocks {
+		// Only the plain direct route may use the relay socket: it is bound to
+		// no network and no proxy can carry it (/shared/egress-status.md).
+		if _, isDirect := ref.upstream.(direct); !isDirect {
 			t.icmp.setEnabled(false)
 			return false
 		}
 	}
 	t.icmp.setEnabled(on)
 	return t.icmp.active()
+}
+
+// EgressStatus is the line the in-tunnel status port answers with, without
+// the newline: what kind of upstream new flows take right now.
+func (e *Endpoint) EgressStatus() string {
+	if e == nil {
+		return ""
+	}
+	e.mu.Lock()
+	t := e.tun
+	e.mu.Unlock()
+	if t == nil {
+		return ""
+	}
+	return strings.TrimSpace(t.egressStatusLine())
 }
 
 func (e *Endpoint) AddInboundForward(listenPort int, targetIP string, targetPort int, proto string) error {

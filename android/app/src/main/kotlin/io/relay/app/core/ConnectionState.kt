@@ -96,6 +96,20 @@ enum class WarningCode {
      * [io.relay.app.net.VpnLockdown].
      */
     VPN_LOCKDOWN_ON,
+
+    /**
+     * The VPN is required (an ADB USB session, see /shared/egress-status.md)
+     * and Relay has no VPN-routed path, so it stopped forwarding the PC's
+     * traffic instead of using the phone's regular connection.
+     */
+    VPN_REQUIRED_BLOCKED,
+
+    /**
+     * A PC took the settings over the ADB USB bridge and never handshaked.
+     * Over USB the cause is the cable or `adb forward`, not a VPN, so this is
+     * raised instead of [PC_GOT_NO_REPLY] in ADB sessions.
+     */
+    USB_PC_GOT_NO_REPLY,
 }
 
 /**

@@ -8,6 +8,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -55,11 +57,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
+import java.net.InetAddress
 
 /**
  * Foreground service owning the WireGuard endpoint (ADR-0003, ADR-0009). Runs with a
@@ -108,6 +113,29 @@ class SharingService : Service() {
     private var wifiDirectTransport: Boolean = false
     private var adbTransportOnly: Boolean = false
     private var activeAdbStatus: AdbBridge.Status = AdbBridge.Status()
+
+    /**
+     * Set once a PC pairs over loopback, which on a phone means `adb forward`.
+     * From then on the session fails closed like an ADB-only one, because the
+     * endpoint's upstream is shared by every peer (/shared/egress-status.md).
+     */
+    @Volatile
+    private var adbPeerSeen = false
+
+    /**
+     * Guards [routes] and the upstream applied to the endpoint. The route
+     * watcher and the pairing thread both change them.
+     */
+    private val routeLock = Any()
+
+    /** The route the endpoint is actually using. Guarded by [routeLock]. */
+    private var inForce: RouteChoice.Route? = null
+
+    /** Wakes the route watcher early: a network change, or an ADB peer arriving. */
+    private val routeWake = Channel<Unit>(Channel.CONFLATED)
+
+    /** Relay's default-network callback while sharing; see [watchDefaultNetwork]. */
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var appliedSettingsSignature: String = ""
 
     /**
@@ -408,14 +436,22 @@ class SharingService : Service() {
             try {
                 forwarder.start(WgConfig.serverConfig(keys), route.proxy)
             } catch (e: WgForwarderException) {
-                if (route.why != RouteChoice.Why.VPN_PROXY) throw e
+                if (route.why != RouteChoice.Why.VPN_PROXY && route.why != RouteChoice.Why.VPN_PINNED) throw e
+                // When the VPN is required, the way down is "forward nothing",
+                // never the phone's regular connection (/shared/egress-status.md).
+                val fallback = if (vpnRequired()) {
+                    RouteChoice.Route(RouteChoice.BLOCK_SPEC, RouteChoice.Why.BLOCKED)
+                } else {
+                    RouteChoice.Route("", RouteChoice.Why.NO_PROXY)
+                }
                 LocalLog.warn(
-                    LocalLog.Area.TUNNEL, "The VPN's proxy would not take the endpoint; using the phone's route",
-                    "proxy" to route.proxy, "error" to (e.message ?: "no message"),
+                    LocalLog.Area.TUNNEL, "The endpoint would not start on the chosen route; falling back",
+                    "wanted" to route.proxy, "using" to fallback.proxy.ifEmpty { "phone" },
+                    "error" to (e.message ?: "no message"),
                 )
-                route = RouteChoice.Route("", RouteChoice.Why.NO_PROXY)
-                routes.restore(route)
-                forwarder.start(WgConfig.serverConfig(keys), "")
+                route = fallback
+                synchronized(routeLock) { routes.restore(route) }
+                forwarder.start(WgConfig.serverConfig(keys), route.proxy)
             }
         } catch (e: WgForwarderException) {
             LocalLog.error(
@@ -428,6 +464,7 @@ class SharingService : Service() {
         // Enable dual-stack IPv6 allowed-ip on the primary peer cleanly without breaking canonical WgConfig.serverConfig.
         forwarder.addPeer(keys.clientPublicKey, pool.initialAllocation.allowedIpsForServer)
         applyPowerUserSettings(forwarder, force = true)
+        synchronized(routeLock) { inForce = route }
         noteRoute("Route chosen", route)
         wgKeys = keys
         peerPool = pool
@@ -446,6 +483,7 @@ class SharingService : Service() {
             AdbBridge.Status()
         }
         startPeerWatcher(forwarder)
+        watchDefaultNetwork()
         startRouteWatcher(forwarder)
 
         val transport = when {
@@ -528,21 +566,150 @@ class SharingService : Service() {
     private suspend fun lookForRoute(): RouteChoice.Route? {
         val manual = settings.upstreamProxy.takeIf { Settings.isUsableProxy(it) }.orEmpty()
         val automatic = settings.automaticRoute
-        val inside = VpnStatus.isRelayInsideVpn(this)
+        val required = vpnRequired()
+        val vpnHandle = VpnStatus.relayVpnNetworkHandle(this)
+        val inside = vpnHandle != null
         // Knocked on only when the answer could change the route: inside the
         // VPN, or with a typed proxy, or with automatic off, it cannot.
         val found = if (manual.isEmpty() && automatic && !inside) ProxyScan.find() else null
-        return routes.next(manual, automatic, inside, found)
+        return synchronized(routeLock) {
+            routes.next(manual, automatic, inside, found, required, vpnHandle)
+        }
     }
+
+    /**
+     * Whether this session must fail closed: never forward the PC's traffic by
+     * the phone's regular connection. True for ADB USB sessions, and for any
+     * session once a PC pairs over the ADB bridge, unless the person turned
+     * the setting off (/shared/egress-status.md).
+     */
+    private fun vpnRequired(): Boolean =
+        settings.requireVpnOverUsb && (adbTransportOnly || adbPeerSeen)
 
     /** The log line a report needs to say which way the PC's traffic went, and why. */
     private fun noteRoute(message: String, route: RouteChoice.Route) {
         ConnectionRepository.setRoute(route)
+        ConnectionRepository.setWarning(WarningCode.VPN_REQUIRED_BLOCKED, route.blocked)
         LocalLog.info(
             LocalLog.Area.TUNNEL, message,
             "via" to route.proxy.ifEmpty { "phone" },
             "why" to route.why.name,
+            "vpn_required" to vpnRequired().toString(),
+            "endpoint" to (wgForwarder?.egressStatus() ?: "").ifEmpty { "unknown" },
         )
+    }
+
+    /**
+     * Puts [next] in force, or explains why not. The one place the endpoint's
+     * upstream changes mid-session.
+     *
+     * When the VPN is required, a route that could reach the phone's regular
+     * connection is never applied, even if it was worked out a moment before
+     * the requirement began. If the endpoint cannot be blocked, sharing stops.
+     */
+    private fun applyRoute(forwarder: WgForwarder, next: RouteChoice.Route?) {
+        var mustStop = false
+        synchronized(routeLock) {
+            val current = inForce
+            if (next == null) {
+                routes.current?.let { ConnectionRepository.setRoute(it) }
+                return
+            }
+            if (vpnRequired() && !next.failsClosed) {
+                current?.let { routes.restore(it) }
+                routeWake.trySend(Unit)
+                return
+            }
+            if (forwarder.setUpstream(next.proxy)) {
+                inForce = next
+                noteRoute("Route switched", next)
+            } else {
+                current?.let { routes.restore(it) }
+                LocalLog.warn(
+                    LocalLog.Area.TUNNEL, "Could not switch route mid-session; it takes effect when sharing restarts",
+                    "wanted" to next.proxy.ifEmpty { "phone" },
+                )
+                mustStop = vpnRequired() && next.blocked
+            }
+        }
+        if (mustStop) {
+            LocalLog.error(
+                LocalLog.Area.TUNNEL,
+                "The VPN is required and the endpoint could not be blocked; stopping sharing so nothing leaks",
+            )
+            fail(ErrorCode.WG_START_FAILED)
+        }
+    }
+
+    /**
+     * A PC paired over loopback, which on a phone means `adb forward`.
+     *
+     * The session must fail closed from now on, and it does so **before** the
+     * PC gets its settings: the upstream goes to blocked first if it could
+     * reach the regular connection, and the route watcher then finds the
+     * protected path. Returns false if that could not be done, which refuses
+     * the pairing rather than hand out an unprotected tunnel.
+     */
+    private fun onAdbPeer(client: String): Boolean {
+        if (!adbPeerSeen) {
+            adbPeerSeen = true
+            LocalLog.info(
+                LocalLog.Area.LINK, "A PC paired over the ADB USB bridge",
+                "pc" to client, "vpn_required" to settings.requireVpnOverUsb.toString(),
+            )
+        }
+        if (!settings.requireVpnOverUsb) return true
+        val forwarder = wgForwarder ?: return false
+        val ok = synchronized(routeLock) {
+            val current = inForce
+            if (current != null && current.failsClosed) return@synchronized true
+            val block = RouteChoice.Route(RouteChoice.BLOCK_SPEC, RouteChoice.Why.BLOCKED)
+            if (forwarder.setUpstream(block.proxy)) {
+                inForce = block
+                routes.restore(block)
+                noteRoute("Route switched", block)
+                true
+            } else {
+                LocalLog.error(
+                    LocalLog.Area.TUNNEL,
+                    "A PC paired over USB and the endpoint could not be made to fail closed; refusing it",
+                )
+                false
+            }
+        }
+        routeWake.trySend(Unit)
+        return ok
+    }
+
+    /**
+     * Wakes the route watcher when Relay's default network changes, so a VPN
+     * that drops or comes back is acted on at once rather than at the next
+     * [RouteChoice.POLL_MS] look. Correctness does not depend on this: flows
+     * pinned to a VPN that is gone fail in the kernel. It makes the screens
+     * catch up.
+     */
+    private fun watchDefaultNetwork() {
+        unwatchDefaultNetwork()
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                routeWake.trySend(Unit)
+            }
+
+            override fun onLost(network: Network) {
+                routeWake.trySend(Unit)
+            }
+        }
+        runCatching { cm.registerDefaultNetworkCallback(callback) }
+            .onSuccess { networkCallback = callback }
+            .onFailure { LocalLog.warn(LocalLog.Area.TUNNEL, "Could not watch the default network", "error" to (it.message ?: "")) }
+    }
+
+    private fun unwatchDefaultNetwork() {
+        val callback = networkCallback ?: return
+        networkCallback = null
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching { cm.unregisterNetworkCallback(callback) }
     }
 
     /**
@@ -559,26 +726,16 @@ class SharingService : Service() {
         routeWatcher?.cancel()
         routeWatcher = scope.launch {
             while (isActive) {
-                delay(RouteChoice.POLL_MS)
+                // Every POLL_MS, or sooner when the default network changes or
+                // a PC pairs over USB. The spacing below keeps a burst of
+                // network events from turning into a burst of proxy scans.
+                withTimeoutOrNull(RouteChoice.POLL_MS) { routeWake.receive() }
                 val state = ConnectionRepository.state.value
                 if (state !is ConnectionState.Advertising && state !is ConnectionState.Connected) continue
-                val before = routes.current ?: continue
+                if (synchronized(routeLock) { inForce } == null) continue
                 applyPowerUserSettings(forwarder)
-                val next = lookForRoute()
-                if (next == null) {
-                    // Same path; the reason may still have changed.
-                    routes.current?.let { ConnectionRepository.setRoute(it) }
-                    continue
-                }
-                if (forwarder.setUpstream(next.proxy)) {
-                    noteRoute("Route switched", next)
-                } else {
-                    routes.restore(before)
-                    LocalLog.warn(
-                        LocalLog.Area.TUNNEL, "Could not switch route mid-session; it takes effect when sharing restarts",
-                        "wanted" to next.proxy.ifEmpty { "phone" },
-                    )
-                }
+                applyRoute(forwarder, lookForRoute())
+                delay(ROUTE_LOOK_SPACING_MS)
             }
         }
     }
@@ -680,7 +837,12 @@ class SharingService : Service() {
                     )
                 }
                 val pool = peerPool
-                if (keys == null || host == null || pool == null) {
+                // A loopback client is a PC on `adb forward`. The session fails
+                // closed from here on, and that is in force before the PC gets
+                // anything to dial (/shared/egress-status.md).
+                val viaAdb = runCatching { InetAddress.getByName(client).isLoopbackAddress }.getOrDefault(false)
+                val refusedOverUsb = viaAdb && !onAdbPeer(client)
+                if (keys == null || host == null || pool == null || refusedOverUsb) {
                     null
                 } else {
                     val (allocation, created) = pool.allocateFor(client)
@@ -758,7 +920,13 @@ class SharingService : Service() {
                     saidNoReply = noReply
                     if (noReply) {
                         val lockdown = VpnLockdown.read(this@SharingService)
-                        val code = VpnLockdown.warningFor(lockdown)
+                        // Over USB the replies travel over loopback, which no
+                        // VPN captures, so the cause is the cable or adb.
+                        val code = if (adbTransportOnly) {
+                            WarningCode.USB_PC_GOT_NO_REPLY
+                        } else {
+                            VpnLockdown.warningFor(lockdown)
+                        }
                         raised = code
                         ConnectionRepository.setWarning(code, true)
                         LocalLog.warn(
@@ -1037,7 +1205,10 @@ class SharingService : Service() {
         peerWatcher = null
         routeWatcher?.cancel()
         routeWatcher = null
+        unwatchDefaultNetwork()
         ConnectionRepository.setRoute(null)
+        synchronized(routeLock) { inForce = null }
+        adbPeerSeen = false
         AdbBridge.stop(wgForwarder)
         activeAdbStatus = AdbBridge.Status()
         wifiDirectLink?.stopGroup()
@@ -1200,6 +1371,9 @@ class SharingService : Service() {
         const val NOTIFICATION_ID = 1
         const val HOTSPOT_POLL_MS = 2000L
         const val PEER_POLL_MS = 1000L
+
+        /** The least time between two route looks, however many wake-ups arrive. */
+        const val ROUTE_LOOK_SPACING_MS = 1000L
 
         const val PEER_ALIVE_SECONDS = 180L
 

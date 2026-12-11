@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
      * be a second place for that to be forgotten.
      */
     private val startRequested = MutableStateFlow(false)
+    private val startAdbRequested = MutableStateFlow(false)
 
     /**
      * API 37 is the first Android that gates local-network traffic. Below it the
@@ -102,6 +103,7 @@ class MainActivity : ComponentActivity() {
                     val quotaMb by viewModel.quotaMb.collectAsState()
                     val inboundForwardsSpec by viewModel.inboundForwardsSpec.collectAsState()
                     val adbBridgeEnabled by viewModel.adbBridgeEnabled.collectAsState()
+                    val requireVpnOverUsb by viewModel.requireVpnOverUsb.collectAsState()
                     val batteryExempt by viewModel.batteryExempt.collectAsState()
                     val warnings by viewModel.warnings.collectAsState()
                     val logs by viewModel.logs.collectAsState()
@@ -176,6 +178,17 @@ class MainActivity : ComponentActivity() {
                         startRequested.value = false
                         if (state !is ConnectionState.Idle) return@LaunchedEffect
                         startSharing()
+                    }
+
+                    // The Windows app asking over adb. Same rule: only from Idle,
+                    // so a PC cannot rotate the keys under a session already in
+                    // use. Loopback only, so no local-network permission applies.
+                    val wantsAdb by startAdbRequested.collectAsState()
+                    LaunchedEffect(wantsAdb, state) {
+                        if (!wantsAdb) return@LaunchedEffect
+                        startAdbRequested.value = false
+                        if (state !is ConnectionState.Idle) return@LaunchedEffect
+                        viewModel.startAdbBridge()
                     }
 
                     // First launch only. Everything it offers is reachable
@@ -282,6 +295,8 @@ class MainActivity : ComponentActivity() {
                         onSetAdbBridgeEnabled = viewModel::setAdbBridgeEnabled,
                         onStartAdbBridge = viewModel::startAdbBridge,
                         onStartWifiDirect = startWifiDirectWithPerm,
+                        requireVpnOverUsb = requireVpnOverUsb,
+                        onSetRequireVpnOverUsb = viewModel::setRequireVpnOverUsb,
                     )
                 }
             }
@@ -299,12 +314,22 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun readStartRequest(intent: Intent?) {
-        if (intent?.action == ACTION_START_SHARING) startRequested.value = true
+        when (intent?.action) {
+            ACTION_START_SHARING -> startRequested.value = true
+            ACTION_START_ADB -> startAdbRequested.value = true
+        }
     }
 
     companion object {
         /** Declared in the manifest and in res/xml/shortcuts.xml; keep the three in step. */
         const val ACTION_START_SHARING = "io.relay.app.action.START_SHARING"
+
+        /**
+         * Starts an ADB USB session. The Windows app sends it over adb
+         * (`am start -n io.relay.app/.MainActivity -a ...`) so a person never
+         * types an adb command. Declared in the manifest.
+         */
+        const val ACTION_START_ADB = "io.relay.app.action.START_ADB"
     }
 
 

@@ -79,6 +79,15 @@ func SetEndpointUpstream(upstreamProxy string) error {
 	return active.SetUpstream(upstreamProxy)
 }
 
+// EgressStatus reports what kind of upstream the running endpoint's new flows
+// take, in the status port's format (/shared/egress-status.md), or "" when
+// nothing is running.
+func EgressStatus() string {
+	activeMu.Lock()
+	defer activeMu.Unlock()
+	return active.EgressStatus()
+}
+
 // StopEndpoint tears down whatever is running. Safe to call when nothing is:
 // teardown is called from paths that are already unwinding from a failure.
 func StopEndpoint() {

@@ -13,6 +13,12 @@ interface WgForwarder {
 
     fun setUpstream(upstreamProxy: String): Boolean = false
 
+    /**
+     * What the endpoint's new flows take right now, in the status port's
+     * format (/shared/egress-status.md), or "" if this build cannot say.
+     */
+    fun egressStatus(): String = ""
+
     fun lastHandshakeUnix(): Long
 
     fun bytesReceived(): Long

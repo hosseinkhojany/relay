@@ -142,6 +142,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _adbBridgeEnabled = MutableStateFlow(settings.adbBridgeEnabled)
     val adbBridgeEnabled: StateFlow<Boolean> = _adbBridgeEnabled.asStateFlow()
 
+    private val _requireVpnOverUsb = MutableStateFlow(settings.requireVpnOverUsb)
+    val requireVpnOverUsb: StateFlow<Boolean> = _requireVpnOverUsb.asStateFlow()
+
+    /** Read fresh by the service on its next route look; no restart needed. */
+    fun setRequireVpnOverUsb(enabled: Boolean) {
+        settings.requireVpnOverUsb = enabled
+        _requireVpnOverUsb.value = enabled
+    }
+
     fun setAdbBridgeEnabled(enabled: Boolean) {
         settings.adbBridgeEnabled = enabled
         _adbBridgeEnabled.value = enabled

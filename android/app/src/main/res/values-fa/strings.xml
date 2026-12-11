@@ -29,6 +29,10 @@
     <string name="warning_no_reply_body">یک کامپیوتر تنظیمات رله را گرفت، ولی هیچ پاسخی از این گوشی بیرون نرفت — یک وی‌پی‌ان روی گوشی پاسخ‌ها را می‌گیرد.\n۱. بهترین راه: در برنامهٔ وی‌پی‌ان «دسترسی شبکهٔ محلی» (LAN access) را روشن کنید. کامپیوتر وی‌پی‌ان را نگه می‌دارد.\n۲. در غیر این صورت: رله را در فهرست هر-برنامهٔ وی‌پی‌ان مستثنا کنید یا برنامه را روی حالت فقط-پروکسی بگذارید، بعد وی‌پی‌ان را خاموش و روشن کنید. رله پروکسی محلی وی‌پی‌ان را خودش پیدا می‌کند، پس کامپیوتر همچنان وی‌پی‌ان را می‌گیرد.</string>
     <string name="warning_no_vpn_title">هیچ VPN فعالی نیست</string>
     <string name="warning_no_vpn_body">در حال اشتراک اتصال معمولی خود هستید. اگر می‌خواستید VPN را به‌اشتراک بگذارید، ابتدا آن را روشن کنید.</string>
+    <string name="warning_vpn_required_title">ترافیک کامپیوتر شما متوقف شده است</string>
+    <string name="warning_vpn_required_body">از طریق USB، رله فقط از وی‌پی‌انِ این گوشی عبور می‌دهد و الان هیچ وی‌پی‌انی به رله نمی‌رسد. هیچ ترافیکی از اتصال معمولی شما خارج نمی‌شود. وی‌پی‌ان را روشن کنید، طوری که رله داخل آن باشد، تا ترافیک خودبه‌خود دوباره برقرار شود.</string>
+    <string name="warning_usb_no_reply_title">کامپیوترِ متصل با USB جوابی نمی‌گیرد</string>
+    <string name="warning_usb_no_reply_body">یک کامپیوتر از طریق USB تنظیمات رله را گرفت، اما تونلی برقرار نشد. کابل را بررسی کنید و مطمئن شوید اشکال‌زدایی USB هنوز برای این کامپیوتر مجاز است، سپس دوباره از کامپیوتر وصل شوید.</string>
 
     <!-- Advanced -->
     <string name="advanced">پیشرفته</string>
@@ -53,6 +57,8 @@
     <string name="advanced_route_now_vpn">الان: از وی‌پی‌انِ همین گوشی</string>
     <string name="advanced_route_now_bare">الان: اتصال خودِ این گوشی — هیچ وی‌پی‌انی به رله نمی‌رسد و هیچ پروکسی وی‌پی‌انی جواب نداد</string>
     <string name="advanced_route_now_phone">الان: مسیر خودِ این گوشی</string>
+    <string name="advanced_route_now_vpn_pinned">الان: فقط از وی‌پی‌انِ این گوشی — از طریق USB، اگر وی‌پی‌ان قطع شود ترافیک متوقف می‌شود</string>
+    <string name="advanced_route_now_blocked">الان: متوقف — از طریق USB وی‌پی‌ان لازم است و هیچ وی‌پی‌انی به رله نمی‌رسد</string>
     <string name="advanced_upstream_found_auto">یک پروکسی وی‌پی‌ان روی %1$s پیدا شد — رله هر وقت کامپیوتر لازم داشته باشد خودش از آن استفاده می‌کند.</string>
     <string name="advanced_logs">گزارش فعالیت (روی همین دستگاه می‌ماند)</string>
     <string name="advanced_logs_clear">پاک‌کردن</string>
@@ -218,6 +224,7 @@
     <string name="adb_bridge_title">پل انتقال USB ADB</string>
     <string name="adb_bridge_hint">این دستور را با USB debugging روی رایانه اجرا کنید (قفل VPN و ایزوله‌سازی AP را دور می‌زند):</string>
     <string name="adb_bridge_toggle">آماده نگه‌داشتن پل TCP ADB</string>
+    <string name="require_vpn_usb_toggle">از طریق USB فقط از وی‌پی‌انِ گوشی استفاده شود (توقف اگر قطع شود)</string>
     <string name="wifi_direct_credentials">Wi-Fi Direct: %1$s · گذرواژه: %2$s · نشانی: %3$s</string>
     <string name="advanced_section_power">کنترل‌های حرفه‌ای</string>
     <string name="power_dns_label">سرور DNS داخل تونل</string>

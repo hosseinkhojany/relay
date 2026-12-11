@@ -26,11 +26,22 @@ object VpnStatus {
      * phone telling Relay, with no guessing, whether a plain socket from here
      * reaches the VPN (ADR-0011).
      */
-    fun isRelayInsideVpn(context: Context): Boolean {
+    fun isRelayInsideVpn(context: Context): Boolean = relayVpnNetworkHandle(context) != null
+
+    /**
+     * The `Network.getNetworkHandle()` of the VPN that Relay's own UID is
+     * routed through, or null when Relay's default network is not a VPN.
+     *
+     * This is the network the endpoint binds forwarded sockets to when the
+     * VPN is required (/shared/egress-status.md). netd allows that bind only
+     * while this VPN covers Relay's UID, so a stale handle fails closed.
+     */
+    fun relayVpnNetworkHandle(context: Context): Long? {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            ?: return false
-        val network = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(network) ?: return false
-        return caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            ?: return null
+        val network = cm.activeNetwork ?: return null
+        val caps = cm.getNetworkCapabilities(network) ?: return null
+        if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return null
+        return network.networkHandle.takeIf { it != 0L }
     }
 }

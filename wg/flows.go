@@ -30,6 +30,41 @@ type flowEntry struct {
 	bytesUp     atomic.Int64
 	bytesDown   atomic.Int64
 	lastSeen    atomic.Int64
+
+	// closer ends the flow's sockets. Set once both sides exist; called by
+	// [flowTracker.closeAll] when the upstream becomes blocked, so an open
+	// stream stops too instead of outliving the path it was dialled on.
+	closer atomic.Pointer[func()]
+}
+
+// setCloser records how to end this flow. Nil-safe, like the rest of the tracker.
+func (e *flowEntry) setCloser(fn func()) {
+	if e == nil || fn == nil {
+		return
+	}
+	e.closer.Store(&fn)
+}
+
+// closeAll ends every tracked flow that has a closer, and reports how many.
+//
+// The entries stay in the map: each flow's own goroutine removes its entry
+// when its copy loop returns, which closing the sockets makes happen at once.
+func (f *flowTracker) closeAll() int {
+	if f == nil {
+		return 0
+	}
+	f.mu.Lock()
+	closers := make([]func(), 0, len(f.active))
+	for _, entry := range f.active {
+		if fn := entry.closer.Load(); fn != nil {
+			closers = append(closers, *fn)
+		}
+	}
+	f.mu.Unlock()
+	for _, fn := range closers {
+		fn()
+	}
+	return len(closers)
 }
 
 type flowTracker struct {

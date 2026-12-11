@@ -10,6 +10,7 @@ Contracts both apps consume. **Never** duplicate these values into platform code
 | [`design-tokens.json`](design-tokens.json) | Liquid Glass tokens: colors, radii, blur, spacing, motion, type | Both apps' theme layers |
 | [`typed-code.md`](typed-code.md) | Typed-code fallback algorithm (base32 + CRC-5 check) | Both apps' typed-code codecs |
 | [`reconnect.md`](reconnect.md) | Bounded auto-reconnect schedule + recovery bound | Both apps' `ReconnectPolicy` |
+| [`egress-status.md`](egress-status.md) | Fail-closed upstream specs (`vpn:<handle>`, `block:`) and the in-tunnel egress status port 47656 | Android `RouteChoice`, Go endpoint, `relaywg-client`, Windows `WgTunnelSession` |
 
 ## Encoding contract (QR + typed code)
 

@@ -57,6 +57,11 @@ const (
 	// Matches conn.IdealBatchSize in wireguard-go. See [netTun.Read].
 	batchSize = 128
 
+	// The in-tunnel status port (/shared/egress-status.md). Answered only on
+	// the tunnel's own addresses, so only a peer that completed a handshake can
+	// reach it.
+	egressStatusPort = 47656
+
 	// Wire constants for [isEchoForElsewhere]. Written out rather than taken
 	// from gVisor's header package: this is a byte-level filter on packets that
 	// have not been parsed yet, and it runs before the stack sees them.
@@ -126,8 +131,11 @@ func (d *netTun) dial(network, address string) (net.Conn, error) {
 	if ref == nil {
 		return (direct{ttl: &d.tetherTTL}).Dial(network, address)
 	}
-	if _, isDirect := ref.upstream.(direct); isDirect {
+	switch out := ref.upstream.(type) {
+	case direct:
 		return (direct{ttl: &d.tetherTTL}).Dial(network, address)
+	case pinned:
+		return (pinned{network: out.network, ttl: &d.tetherTTL}).Dial(network, address)
 	}
 	return ref.Dial(network, address)
 }
@@ -137,12 +145,39 @@ func (d *netTun) dial(network, address string) (net.Conn, error) {
 type upstreamRef struct{ upstream }
 
 // setUpstream points every flow opened from now on at out.
+//
+// Moving to [blocked] also ends every open flow. A stream that keeps running
+// after the phone has said "no protected path" would contradict the status
+// the PC is shown, and could be one that is no longer protected.
 func (d *netTun) setUpstream(out upstream) {
 	d.out.Store(&upstreamRef{out})
-	if _, isSocks := out.(socks5); isSocks && d.icmp != nil {
-		// Never allow direct raw ICMP sockets to bypass an active SOCKS5 VPN upstream.
+	if _, isDirect := out.(direct); !isDirect && d.icmp != nil {
+		// The ICMP relay socket is not bound to any network and cannot go through
+		// a proxy, so only the plain direct route may use it.
 		d.icmp.setEnabled(false)
 	}
+	if _, isBlocked := out.(blocked); isBlocked {
+		d.flows.closeAll()
+	}
+}
+
+// egressStatusLine is what the status port writes (/shared/egress-status.md).
+func (d *netTun) egressStatusLine() string {
+	var out upstream
+	if ref := d.out.Load(); ref != nil {
+		out = ref.upstream
+	}
+	kind := egressKind(out)
+	state, detail := "ok", "default-route"
+	switch kind {
+	case "blocked":
+		state, detail = "blocked", "vpn-required"
+	case "vpn":
+		detail = "vpn-network"
+	case "socks5":
+		detail = "proxy"
+	}
+	return "egress=" + kind + " state=" + state + " detail=" + detail + "\n"
 }
 
 func newNetTun(mtu int) (*netTun, error) {
@@ -482,6 +517,18 @@ func (d *netTun) installForwarders() {
 			addrToString(id.LocalAddress), strconv.Itoa(int(id.LocalPort)))
 		client := addrToString(id.RemoteAddress)
 
+		if id.LocalPort == egressStatusPort && isTunnelHostAddr(id.LocalAddress) {
+			var wq waiter.Queue
+			ep, tcpErr := req.CreateEndpoint(&wq)
+			if tcpErr != nil {
+				req.Complete(true)
+				return
+			}
+			req.Complete(false)
+			go d.serveEgressStatus(gonet.NewTCPConn(&wq, ep))
+			return
+		}
+
 		if id.LocalPort == 53 && d.dns.active() && (isTunnelHostAddr(id.LocalAddress) || d.dns.hasDoH()) {
 			var wq waiter.Queue
 			ep, tcpErr := req.CreateEndpoint(&wq)
@@ -491,7 +538,9 @@ func (d *netTun) installForwarders() {
 			}
 			req.Complete(false)
 			entry := d.flows.start("dns-tcp", client, destination)
-			go d.dns.serveTCP(d, gonet.NewTCPConn(&wq, ep), entry)
+			conn := gonet.NewTCPConn(&wq, ep)
+			entry.setCloser(func() { _ = conn.Close() })
+			go d.dns.serveTCP(d, conn, entry)
 			return
 		}
 
@@ -513,9 +562,14 @@ func (d *netTun) installForwarders() {
 		req.Complete(false)
 
 		entry := d.flows.start("tcp", client, destination)
+		tunConn := gonet.NewTCPConn(&wq, ep)
+		entry.setCloser(func() {
+			_ = tunConn.Close()
+			_ = outbound.Close()
+		})
 		go func() {
 			defer d.flows.finish(entry)
-			forwardTracked(gonet.NewTCPConn(&wq, ep), outbound, tcpIdleTimeout, d.ctx, d.flows, d.limiter, entry)
+			forwardTracked(tunConn, outbound, tcpIdleTimeout, d.ctx, d.flows, d.limiter, entry)
 		}()
 	})
 	d.stack.SetTransportProtocolHandler(tcp.ProtocolNumber, tcpForwarder.HandlePacket)
@@ -536,7 +590,9 @@ func (d *netTun) installForwarders() {
 				return
 			}
 			entry := d.flows.start("dns-udp", client, destination)
-			go d.dns.serveUDP(d, gonet.NewUDPConn(d.stack, &wq, ep), entry)
+			conn := gonet.NewUDPConn(d.stack, &wq, ep)
+			entry.setCloser(func() { _ = conn.Close() })
+			go d.dns.serveUDP(d, conn, entry)
 			return
 		}
 
@@ -553,12 +609,24 @@ func (d *netTun) installForwarders() {
 		}
 
 		entry := d.flows.start("udp", client, destination)
+		tunConn := gonet.NewUDPConn(d.stack, &wq, ep)
+		entry.setCloser(func() {
+			_ = tunConn.Close()
+			_ = outbound.Close()
+		})
 		go func() {
 			defer d.flows.finish(entry)
-			forwardTracked(gonet.NewUDPConn(d.stack, &wq, ep), outbound, udpIdleTimeout, d.ctx, d.flows, d.limiter, entry)
+			forwardTracked(tunConn, outbound, udpIdleTimeout, d.ctx, d.flows, d.limiter, entry)
 		}()
 	})
 	d.stack.SetTransportProtocolHandler(udp.ProtocolNumber, udpForwarder.HandlePacket)
+}
+
+// serveEgressStatus writes the one status line and hangs up.
+func (d *netTun) serveEgressStatus(conn net.Conn) {
+	defer conn.Close()
+	_ = conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
+	_, _ = conn.Write([]byte(d.egressStatusLine()))
 }
 
 func addrToString(addr tcpip.Address) string {
