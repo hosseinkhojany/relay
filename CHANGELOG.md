@@ -36,6 +36,13 @@ Artifacts for every version are on the
 
 ### Fixed
 
+- **Windows: "Connected" but nothing loads.** The tunnel's default route only
+  won while its metric was the lowest on the PC. On a PC whose Wi-Fi interface
+  metric was set lower, Windows sent everything out by Wi-Fi: with leak
+  protection on, nothing worked at all, not even a ping to `10.13.37.1`.
+  `relaywg-client` now installs `0.0.0.0/0` as `0.0.0.0/1` + `128.0.0.0/1`
+  (and `::/0` as `::/1` + `8000::/1`), which win by prefix length whatever the
+  metrics are.
 - The Windows test project did not compile: tests call `internal` helpers in
   `Relay.Core` with no `InternalsVisibleTo`.
 

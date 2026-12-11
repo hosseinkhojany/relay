@@ -52,8 +52,10 @@ const (
 	// replies vanishing while small ones work, which reads like a broken site.
 	mtu = 1420
 
-	// Lower than any physical adapter's, so the tunnel wins for the prefixes it
-	// is given without having to delete anyone else's routes.
+	// Low, so the tunnel usually wins for the prefixes it is given without
+	// deleting anyone else's routes. Not relied on for the default route: a
+	// physical adapter can be set lower, so that one is installed as two /1
+	// halves instead ([splitDefaultRoutes]).
 	routeMetric = 5
 
 	// Ends the configuration on stdin without closing it. See [readConfig].
@@ -578,8 +580,9 @@ func configureAdapter(luid winipcfg.LUID, prefix netip.Prefix, dns string, route
 		}
 	}
 
-	data := make([]*winipcfg.RouteData, 0, len(routes))
-	for _, route := range routes {
+	installed := splitDefaultRoutes(routes)
+	data := make([]*winipcfg.RouteData, 0, len(installed))
+	for _, route := range installed {
 		data = append(data, &winipcfg.RouteData{
 			Destination: route,
 			NextHop:     netip.IPv4Unspecified(),
@@ -620,8 +623,9 @@ func configureAdapter6(luid winipcfg.LUID, prefix netip.Prefix, dns string, rout
 		}
 	}
 
-	data := make([]*winipcfg.RouteData, 0, len(routes))
-	for _, route := range routes {
+	installed := splitDefaultRoutes(routes)
+	data := make([]*winipcfg.RouteData, 0, len(installed))
+	for _, route := range installed {
 		data = append(data, &winipcfg.RouteData{
 			Destination: route,
 			NextHop:     netip.IPv6Unspecified(),
